@@ -615,6 +615,10 @@ fn the_changes_step_decides_with_the_base_classifier() {
             "a failing classifier",
             Some("#!/usr/bin/env bash\nexit 3\n".to_owned()),
         ),
+        (
+            "a classifier that writes a skip, then fails",
+            Some(format!("{}exit 3\n", stub_classifier(false))),
+        ),
     ] {
         let (run, written) = decide(base);
         assert!(run.success, "{name}: {}{}", run.stdout, run.stderr);
@@ -914,12 +918,14 @@ fn result_step_problems(ci: &Value, needed: &BTreeSet<&str>) -> Vec<String> {
     if read("ALL") != Some("${{ join(needs.*.result, ' ') }}") {
         problems.push("ci-result does not read ALL".to_owned());
     }
-    if run.contains("scripts/")
-        || steps(ci, "ci-result")
-            .iter()
-            .any(|step| !text(step, "uses").is_empty())
+    if run.contains("scripts/") {
+        problems.push("ci-result runs a repository script".to_owned());
+    }
+    if steps(ci, "ci-result")
+        .iter()
+        .any(|step| !text(step, "uses").is_empty())
     {
-        problems.push("ci-result runs a repository script or an action".to_owned());
+        problems.push("ci-result runs an action".to_owned());
     }
     problems
 }
@@ -1019,7 +1025,7 @@ fn the_docs_only_skip_wiring_rules() {
     let repo = meta::repo();
     let ci = repo.read(CI_WORKFLOW);
     let integration = repo.read(INTEGRATION_WORKFLOW);
-    let cases: [(&str, String, String, &str); 12] = [
+    let cases: [(&str, String, String, &str); 14] = [
         (
             "a rust condition that skips on anything but false",
             ci.replacen(
@@ -1082,7 +1088,27 @@ fn the_docs_only_skip_wiring_rules() {
                 1,
             ),
             integration.clone(),
-            "ci-result runs a repository script or an action",
+            "ci-result runs a repository script",
+        ),
+        (
+            "ci-result running an action",
+            ci.replacen(
+                "      # Each needed job's result by name",
+                "      - uses: actions/checkout@v7\n\n      # Each needed job's result by name",
+                1,
+            ),
+            integration.clone(),
+            "ci-result runs an action",
+        ),
+        (
+            "ci-result needing a job RESULT_ENV does not name",
+            ci.replacen(
+                "      - image\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n",
+                "      - image\n      - extra-job\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n",
+                1,
+            ),
+            integration.clone(),
+            "ci-result needs extra-job, which RESULT_ENV does not name",
         ),
         (
             "the ci.yaml changes step without BASE_SHA",

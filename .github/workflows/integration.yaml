@@ -81,7 +81,12 @@ jobs:
               exit 0
             fi
           fi
-          if ! bash "${classifier}" "${GITHUB_EVENT_NAME}" "${GITHUB_OUTPUT}" "${PR_HEAD_SHA}"; then
+          # The decision reaches GITHUB_OUTPUT only from a classifier that succeeded.
+          decision="${RUNNER_TEMP}/ci-changes.out"
+          : >"${decision}"
+          if bash "${classifier}" "${GITHUB_EVENT_NAME}" "${decision}" "${PR_HEAD_SHA}"; then
+            cat "${decision}" >>"${GITHUB_OUTPUT}"
+          else
             echo "::warning::scripts/ci-changes.sh failed; every check runs"
           fi
 

@@ -295,7 +295,12 @@ jobs:
               exit 0
             fi
           fi
-          if ! bash "${classifier}" "${GITHUB_EVENT_NAME}" "${GITHUB_OUTPUT}" "${PR_HEAD_SHA}"; then
+          # The decision reaches GITHUB_OUTPUT only from a classifier that succeeded.
+          decision="${RUNNER_TEMP}/ci-changes.out"
+          : >"${decision}"
+          if bash "${classifier}" "${GITHUB_EVENT_NAME}" "${decision}" "${PR_HEAD_SHA}"; then
+            cat "${decision}" >>"${GITHUB_OUTPUT}"
+          else
             echo "::warning::scripts/ci-changes.sh failed; every check runs"
           fi
 
@@ -550,7 +555,8 @@ jobs:
     steps:
       # Each needed job's result by name, and ALL every needed job's result: a needed job this step
       # does not check fails it, as a missing result does. A new needed job gets its env line and its
-      # check line here (the wiring test fails until needs and env agree).
+      # check line here and its entry in RESULT_ENV (meta/tests/ci_gates.rs); the wiring test fails
+      # until the four agree.
       - name: Check the needed jobs
         env:
           EVENT: ${{ github.event_name }}
