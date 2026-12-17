@@ -215,7 +215,7 @@ release tag (`tag`, with `version` the tag's `<major>.<minor>`) in the root `Car
 features. `make rust-pin-bump TAG=vX.Y.Z` moves the pin, and the line below, and checks that only
 rust-common moved in `Cargo.lock`.
 
-The current pin is `v4.0.0`. <!-- rust-pin-current -->
+The current pin is `v4.1.0`. <!-- rust-pin-current -->
 
 - **Shared code lives in rust-common.** Never copy a shared crate's code back into this repository.
   A behaviour difference between projects is a parameter of the shared crate, never a fork here:
