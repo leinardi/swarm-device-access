@@ -30,6 +30,7 @@ make rust-fmt      # cargo fmt --all
 make rust-fmt-check  # cargo fmt --all --check
 make rust-doc      # cargo doc --workspace --all-features --no-deps --locked, warnings as errors
 make rust-deny     # cargo deny --workspace check (network required)
+make rust-deny-offline  # licences, bans and sources only, --frozen (after cargo fetch --locked)
 make audit-deps    # cargo deny --workspace check advisories (network required)
 make rust-release-binaries  # static musl amd64 and arm64 release binaries into dist/ (pinned zig and cargo-zigbuild on PATH; RUST_RELEASE_PLATFORMS for a subset)
 make rust-release-checksums # dist/checksums.txt over both release binaries
@@ -305,15 +306,15 @@ symlink.
 
 Shared by every `leinardi/*` repository.
 
-- **Workflows:** `ci.yaml` (`changes`, `pre-commit-all`, `rust`, `image`, `conventional-commits`
-  and the `ci-result` aggregator; the reviewdog jobs on pull requests), `integration.yaml` (the
-  testenv suite against a real Docker), `release.yaml` (`guard`, `ci-green`, `audit`, `release`;
-  [`docs/internal/release.md`](docs/internal/release.md)), `scheduled-scan.yaml` (weekly:
-  `trivy-gate` on the published `:latest` and cargo-deny on `master`), `pre-commit-warmup.yaml` and
-  `docs.yaml` (the documentation site: a strict build on pull requests, the Pages deploy from
-  `master`).
-  Shared steps come from [gh-composite-actions](https://github.com/leinardi/gh-composite-actions),
-  pinned by SHA. `.trivyignore.yaml` holds the scans' accepted findings.
+- **Workflows:** `ci.yaml` (`changes`, `pre-commit-all`, `rust`, `image`, `audit`,
+  `conventional-commits` and the `ci-result` aggregator; the reviewdog jobs on pull requests),
+  `integration.yaml` (the testenv suite against a real Docker), `release.yaml` (`guard`, `ci-green`,
+  `audit`, `release`; [`docs/internal/release.md`](docs/internal/release.md)), `scheduled-scan.yaml`
+  (weekly: `trivy-gate` on the published `:latest` and cargo-deny on `master`),
+  `pre-commit-warmup.yaml` and `docs.yaml` (the documentation site: a strict build on pull requests,
+  the Pages deploy from `master`). Shared steps come from
+  [gh-composite-actions](https://github.com/leinardi/gh-composite-actions), pinned by SHA.
+  `.trivyignore.yaml` holds the scans' accepted findings.
 - **Jobs:** every job sets `timeout-minutes` (a composite action cannot time out its own steps).
   Every checkout that pushes nothing sets `persist-credentials: false`; the release's checkout
   sets it too, and its tag push passes the token to that one `git push`. Every job that holds a
@@ -388,7 +389,8 @@ in the same commit, when a reused component changes or an upstream fix is taken.
   under review. It fails closed: an unknown path, a commit it cannot prove is the pull request's
   merge, a classifier that is missing or fails, or a missing or malformed decision runs everything,
   and `ci-result`'s inline step accepts a skip only on an explicit `false`. A push to `master` skips
-  nothing. A path joins the documentation list only when no gate, test or build reads it.
+  only `audit`, whose advisories the release's own `audit` job and the weekly scan check. A path
+  joins the documentation list only when no gate, test or build reads it.
 - **Suppressions show their work.** A new `#[expect(...)]`, `# shellcheck disable=` or
   `# droast ignore=` explains why the fix does not apply here, not which rule fired; `#[expect]`
   carries it in `reason = "..."` and droast in `reason="..."`.

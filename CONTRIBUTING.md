@@ -69,7 +69,9 @@ make check-stage     # same, but only on staged files
 
 CI runs the same checks on every pull request in `.github/workflows/ci.yaml`. A pull request that
 changes only documentation skips the Rust build, the image and the integration suite
-(`scripts/ci-changes.sh` decides); the push to `master` that merges it runs them all.
+(`scripts/ci-changes.sh` decides); the push to `master` that merges it runs them all. The RustSec
+advisories (the `audit` job) run only on a pull request that changes a dependency input, so an
+advisory against a crate nobody touched does not fail an unrelated pull request.
 
 The Dockerfile is linted by [droast](https://github.com/immanuwell/dockerfile-roast) (Dockerfile
 Roast) with the policy in `droast.toml`. pre-commit builds droast from source, so `make check`

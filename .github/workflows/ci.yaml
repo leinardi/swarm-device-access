@@ -1,8 +1,9 @@
 name: CI
 
 # The authoritative checks run on every pull request and every push to master; the reviewdog jobs
-# only annotate pull requests. A pull request that changes documentation alone skips rust and image
-# (the changes job decides); a push skips nothing. ci-result is the one check the branch ruleset requires, and the one the
+# only annotate pull requests. A pull request that changes documentation alone skips rust and image,
+# and one that changes no dependency input skips audit (the changes job decides); a push skips only
+# audit, whose advisories the release and the weekly scan check. ci-result is the one check the branch ruleset requires, and the one the
 # release gates on (require-ci-green), on the push of the exact commit it releases.
 on:
   pull_request:
@@ -25,8 +26,8 @@ permissions:
 
 jobs:
   # The authoritative lint gate: every pre-commit hook over every file, with the versions pinned in
-  # .pre-commit-config.yaml. Two hooks are skipped because the rust job below runs the same thing:
-  # cargo-test and cargo-deny.
+  # .pre-commit-config.yaml. Two hooks are skipped because a job below runs the same thing:
+  # cargo-test (the rust job) and cargo-deny (the audit job, on the same dependency files).
   pre-commit-all:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -258,9 +259,10 @@ jobs:
   # checked out: on a pull request, the merge commit GitHub built (its first parent is the base,
   # hence fetch-depth: 2), never the pull request as it is now, so a re-run decides the same. code is
   # false only when every changed path is documentation no gate reads; deps is true when a path is an
-  # input of make rust-deny. The script fails closed (off pull requests, or when it cannot prove what
-  # the pull request changed, both are true), and it is the only writer of these outputs: rust and
-  # image skip only on an explicit 'false', and ci-result accepts their skip only then.
+  # input of make rust-deny. The script fails closed (when it cannot prove what a pull request
+  # changed, both are true; off pull requests code is true and deps false), and it is the only writer
+  # of these outputs: rust, image and audit skip only on an explicit 'false', and ci-result accepts
+  # their skip only then.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -305,8 +307,8 @@ jobs:
           fi
 
   # The Rust workspace: the same workspace-wide commands as make verify-rust and the pre-commit hooks,
-  # plus cargo-deny (advisories, licences, bans and sources; the advisory database needs the
-  # network), at the release the release's audit runs. The toolchain matches rust-toolchain.toml.
+  # plus cargo-deny's licences, bans and sources, offline (the advisories are the audit job's), at the
+  # release the release's audit runs. The toolchain matches rust-toolchain.toml.
   # The tests include the meta crate's. The cache is saved only on master, the one ref whose caches
   # every pull request can restore, under shared-key ci, which pre-commit-all restores too. Skipped
   # only on a pull request whose changes job found documentation alone; never on a push, and not
@@ -363,8 +365,37 @@ jobs:
         uses: leinardi/gh-composite-actions/setup-cargo-deny@addc113a34e0a96ca2e08218380fdecad2fdd230 # v1.4.2
 
       # The root is a package as well as the workspace, so rust.mk passes --workspace: without it
-      # cargo-deny would check the daemon's graph only, not the meta and testenv crates.
-      - name: Check dependencies with cargo-deny
+      # cargo-deny would check the daemon's graph only, not the meta and testenv crates. Offline
+      # (--frozen) on the dependencies fetched above, and without the advisories, so this job never
+      # fails on an advisory published against a crate the change did not touch.
+      - name: Check dependency licences, bans and sources with cargo-deny
+        run: make rust-deny-offline
+
+  # Every cargo-deny check, the RustSec advisories included (network), on a pull request that
+  # changes an input of make rust-deny (scripts/ci-changes.sh's deps: the manifests, the lockfile,
+  # deny.toml, the make files, the toolchain or this workflow), Dependabot's cargo updates among
+  # them. Skipped on every other run: the release's own audit job and the weekly scheduled scan check
+  # the advisories of untouched dependencies.
+  audit:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.deps != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # cargo-deny reads the graph through cargo metadata, with the pinned toolchain.
+      - name: Set up Rust
+        run: rustup toolchain install --no-self-update
+
+      - name: Set up cargo-deny
+        uses: leinardi/gh-composite-actions/setup-cargo-deny@addc113a34e0a96ca2e08218380fdecad2fdd230 # v1.4.2
+
+      - name: Check the Rust dependencies with cargo-deny
         run: make rust-deny
 
   # The release's packaging path, on every push to master and every pull request that changes more
@@ -534,13 +565,14 @@ jobs:
 
   # The one check that stands for the rest, for the branch ruleset to require and for release.yaml
   # to gate on: GitHub counts a skipped required job as passing, so this job runs always and
-  # decides. Every needed job must succeed, with two exceptions: the pull-request-only
-  # conventional-commits job is skipped on a push or a dispatch, and rust and image are skipped on a
-  # pull request whose changes job wrote exactly code=false. The decision is this step, inline as it
-  # was before the docs-only skip: no checkout and no script, so only this workflow decides, and the
-  # meta-tests run the step as written (meta/tests/ci_gates.rs). The reviewdog jobs only annotate
-  # pull requests and are not needed: pre-commit-all is the gate they annotate for. The integration
-  # workflow is a separate check.
+  # decides. Every needed job must succeed, with three exceptions: the pull-request-only
+  # conventional-commits job is skipped on a push or a dispatch, rust and image are skipped on a
+  # pull request whose changes job wrote exactly code=false, and audit on any run whose changes job
+  # wrote exactly deps=false. The decision is this step, inline as it was before the docs-only skip:
+  # no checkout and no script, so only this workflow decides, and the meta-tests run the step as
+  # written (meta/tests/ci_gates.rs). The reviewdog jobs only annotate pull requests and are not
+  # needed: pre-commit-all is the gate they annotate for. The integration workflow is a separate
+  # check.
   ci-result:
     if: always()
     needs:
@@ -549,6 +581,7 @@ jobs:
       - conventional-commits
       - rust
       - image
+      - audit
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
@@ -561,12 +594,14 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           CODE: ${{ needs.changes.outputs.code }}
+          DEPS: ${{ needs.changes.outputs.deps }}
           ALL: ${{ join(needs.*.result, ' ') }}
           CHANGES: ${{ needs.changes.result }}
           PRE_COMMIT_ALL: ${{ needs.pre-commit-all.result }}
           CONVENTIONAL_COMMITS: ${{ needs.conventional-commits.result }}
           RUST: ${{ needs.rust.result }}
           IMAGE: ${{ needs.image.result }}
+          AUDIT: ${{ needs.audit.result }}
         run: |
           set -euo pipefail
           failed=()
@@ -584,11 +619,14 @@ jobs:
           if [[ ${EVENT:-} != pull_request ]]; then off_pr=true; fi
           docs_only=false
           if [[ ${EVENT:-} == pull_request && ${CODE:-} == false ]]; then docs_only=true; fi
+          no_deps=false
+          if [[ ${DEPS:-} == false ]]; then no_deps=true; fi
           check changes "${CHANGES:-}" false
           check pre-commit-all "${PRE_COMMIT_ALL:-}" false
           check conventional-commits "${CONVENTIONAL_COMMITS:-}" "${off_pr}"
           check rust "${RUST:-}" "${docs_only}"
           check image "${IMAGE:-}" "${docs_only}"
+          check audit "${AUDIT:-}" "${no_deps}"
           read -r -a all <<<"${ALL:-}"
           if [[ ${#all[@]} -ne ${checked} ]]; then
             failed+=("ci-result needs ${#all[@]} jobs but checks ${checked}")

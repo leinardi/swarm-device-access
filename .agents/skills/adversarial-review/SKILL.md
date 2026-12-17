@@ -254,9 +254,10 @@ Facts the evidence has to be read against:
 - A change to `release.yaml` or `ci.yaml`'s `image` job must leave `docs/internal/release.md` ("What
   CI proves") still true.
 - A CI skip decided anywhere but `scripts/ci-changes.sh`, a classifier run from the pull request's
-  own copy rather than its base's, a skip `ci-result` accepts without the explicit `code=false`, a
-  `ci-result` decision moved out of its inline step, or a path added to that script's documentation
-  list that a gate, test or build reads is a finding (AGENTS.md, "Only `changes` decides a skip").
+  own copy rather than its base's, a skip `ci-result` accepts without the explicit `code=false` (or
+  `deps=false` for `audit`), a `ci-result` decision moved out of its inline step, a dependency input
+  missing from that script's `deps` list, or a path added to that script's documentation list that a
+  gate, test or build reads is a finding (AGENTS.md, "Only `changes` decides a skip").
 
 ## Report
 

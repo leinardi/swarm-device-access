@@ -52,7 +52,7 @@ const GATES: CiGates<'static> = CiGates {
         "shellcheck",
         "yamllint",
     ],
-    skipped_hook_runners: &[("cargo-test", "rust"), ("cargo-deny", "rust")],
+    skipped_hook_runners: &[("cargo-test", "rust"), ("cargo-deny", "audit")],
 };
 
 fn parse(file: &str, content: &str) -> Value {
@@ -160,6 +160,10 @@ const INTEGRATION_WORKFLOW: &str = ".github/workflows/integration.yaml";
 /// The condition `rust` and `image` run on: everything but a pull request whose changes job wrote
 /// exactly `code=false`, so a missing or malformed output runs them.
 const CI_RUN_IF: &str = "${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.code != 'false') }}";
+
+/// The condition `audit` runs on: every run but one whose changes job wrote exactly `deps=false`,
+/// and also when the changes job failed.
+const AUDIT_RUN_IF: &str = "${{ !cancelled() && needs.changes.outputs.deps != 'false' }}";
 
 /// The condition every suite step of integration.yaml after its changes step runs on.
 const SUITE_RUN_IF: &str = "env.FROM_FORK != 'true' && (github.event_name != 'pull_request' || steps.changes.outputs.code != 'false')";
@@ -501,7 +505,7 @@ fn ci_changes_falls_back_to_running_everything() {
     for event in ["push", "workflow_dispatch"] {
         let (run, appended) = changes(merged.path(), event, "");
         assert!(run.success, "{event}: {}{}", run.stdout, run.stderr);
-        assert_eq!(appended, decision(true, true), "{event}");
+        assert_eq!(appended, decision(true, false), "{event}");
         assert!(!run.stdout.contains("::warning"), "{event}: {}", run.stdout);
     }
 
@@ -635,12 +639,13 @@ fn ci_result_step(ci: &Value) -> Option<&Value> {
 }
 
 /// Each job `ci-result` needs, and the env variable its step reads the job's result from.
-const RESULT_ENV: [(&str, &str); 5] = [
+const RESULT_ENV: [(&str, &str); 6] = [
     ("changes", "CHANGES"),
     ("pre-commit-all", "PRE_COMMIT_ALL"),
     ("conventional-commits", "CONVENTIONAL_COMMITS"),
     ("rust", "RUST"),
     ("image", "IMAGE"),
+    ("audit", "AUDIT"),
 ];
 
 /// One run of the ci-result step: its name, the event, `CODE` (unset when `None`), the results
@@ -650,6 +655,7 @@ struct ResultCase {
     name: &'static str,
     event: &'static str,
     code: Option<&'static str>,
+    deps: Option<&'static str>,
     overrides: &'static [(&'static str, &'static str)],
     extra: &'static [&'static str],
     passes: bool,
@@ -660,6 +666,9 @@ fn ci_result(step: &Value, case: &ResultCase) -> Run {
     let mut env = vec![("EVENT".to_owned(), case.event.to_owned())];
     if let Some(code) = case.code {
         env.push(("CODE".to_owned(), code.to_owned()));
+    }
+    if let Some(deps) = case.deps {
+        env.push(("DEPS".to_owned(), deps.to_owned()));
     }
     let mut all = Vec::new();
     for (job, variable) in RESULT_ENV {
@@ -685,12 +694,29 @@ const DOCS_SKIPS: &[(&str, &str)] = &[("rust", "skipped"), ("image", "skipped")]
 
 /// The cases of the ci-result step: the allowed skips, the same skips where they are not allowed,
 /// every other result, a missing result and a needed job the step does not check.
+#[expect(
+    clippy::too_many_lines,
+    reason = "a table of data, one row per case: splitting it would only scatter the cases"
+)]
 fn result_cases() -> Vec<ResultCase> {
     let case = |name, event, code, overrides, passes| ResultCase {
         name,
         event,
         code,
+        deps: None,
         overrides,
+        extra: &[],
+        passes,
+    };
+    let audit = |name, event, deps, result, passes| ResultCase {
+        name,
+        event,
+        code: Some("true"),
+        deps,
+        overrides: match result {
+            "skipped" => &[("audit", "skipped")],
+            _ => &[("audit", "failure")],
+        },
         extra: &[],
         passes,
     };
@@ -698,6 +724,57 @@ fn result_cases() -> Vec<ResultCase> {
     vec![
         case("all success", pr, Some("true"), &[], true),
         case("all success on a push", "push", Some("true"), &[], true),
+        audit(
+            "audit skipped, deps=false, pull request",
+            pr,
+            Some("false"),
+            "skipped",
+            true,
+        ),
+        audit(
+            "audit skipped, deps=false, push",
+            "push",
+            Some("false"),
+            "skipped",
+            true,
+        ),
+        audit(
+            "audit skipped, deps=false, dispatch",
+            "workflow_dispatch",
+            Some("false"),
+            "skipped",
+            true,
+        ),
+        audit(
+            "audit skipped, deps=true",
+            pr,
+            Some("true"),
+            "skipped",
+            false,
+        ),
+        audit(
+            "audit skipped, deps=true, push",
+            "push",
+            Some("true"),
+            "skipped",
+            false,
+        ),
+        audit("audit skipped, deps empty", pr, Some(""), "skipped", false),
+        audit("audit skipped, no deps", "push", None, "skipped", false),
+        audit(
+            "audit skipped, deps=FALSE",
+            pr,
+            Some("FALSE"),
+            "skipped",
+            false,
+        ),
+        audit(
+            "audit failed, deps=false",
+            "push",
+            Some("false"),
+            "failure",
+            false,
+        ),
         case("docs-only skips", pr, Some("false"), DOCS_SKIPS, true),
         case("skips with code=true", pr, Some("true"), DOCS_SKIPS, false),
         case("skips with code empty", pr, Some(""), DOCS_SKIPS, false),
@@ -765,6 +842,7 @@ fn result_cases() -> Vec<ResultCase> {
             name: "a needed job the step does not check",
             event: pr,
             code: Some("true"),
+            deps: None,
             overrides: &[],
             extra: &["success"],
             passes: false,
@@ -828,10 +906,14 @@ fn skip_wiring_problems(ci: &Value, integration: &Value) -> Vec<String> {
     let jobs = yaml::jobs(ci);
     let job = |name: &str| ci.get("jobs").and_then(|jobs| jobs.get(name));
 
-    for name in ["rust", "image"] {
+    for (name, expected) in [
+        ("rust", CI_RUN_IF),
+        ("image", CI_RUN_IF),
+        ("audit", AUDIT_RUN_IF),
+    ] {
         let condition = job(name).map(|job| text(job, "if")).unwrap_or_default();
-        if condition != CI_RUN_IF {
-            problems.push(format!("{name} runs on {condition:?}, not {CI_RUN_IF:?}"));
+        if condition != expected {
+            problems.push(format!("{name} runs on {condition:?}, not {expected:?}"));
         }
         if !jobs
             .get(name)
@@ -1025,7 +1107,17 @@ fn the_docs_only_skip_wiring_rules() {
     let repo = meta::repo();
     let ci = repo.read(CI_WORKFLOW);
     let integration = repo.read(INTEGRATION_WORKFLOW);
-    let cases: [(&str, String, String, &str); 14] = [
+    let cases: [(&str, String, String, &str); 15] = [
+        (
+            "an audit that skips on anything but false",
+            ci.replacen(
+                "needs.changes.outputs.deps != 'false'",
+                "needs.changes.outputs.deps == 'true'",
+                1,
+            ),
+            integration.clone(),
+            "audit runs on",
+        ),
         (
             "a rust condition that skips on anything but false",
             ci.replacen(
@@ -1103,8 +1195,8 @@ fn the_docs_only_skip_wiring_rules() {
         (
             "ci-result needing a job RESULT_ENV does not name",
             ci.replacen(
-                "      - image\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n",
-                "      - image\n      - extra-job\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n",
+                "      - audit\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n",
+                "      - audit\n      - extra-job\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n",
                 1,
             ),
             integration.clone(),

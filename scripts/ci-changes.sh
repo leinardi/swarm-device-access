@@ -21,9 +21,12 @@
 #
 # Appends exactly two lines to <output-file> ($GITHUB_OUTPUT in CI): code=<true|false> (false only
 # when every changed path is documentation no gate reads) and deps=<true|false> (true when a path
-# is an input of make rust-deny). Diagnostics, ::warning included, go to stdout, never to the
-# output file. It fails closed: off pull requests, or when it cannot prove which paths the pull
-# request changes, both are true and every job runs. On a pull request it diffs the merge commit
+# is an input of make rust-deny, so ci.yaml's audit job checks the advisories). Diagnostics,
+# ::warning included, go to stdout, never to the output file. It fails closed: when it cannot prove
+# which paths a pull request changes, both are true and every job runs. Off pull requests code is
+# true and deps false: a push or a dispatch runs every job but audit, whose advisories the
+# release's own audit job and the weekly scan check, so an advisory published against a crate
+# nobody touched never turns a push to master red. On a pull request it diffs the merge commit
 # GitHub built (checkout fetch-depth: 2), never the pull request as it is now, and only after
 # proving HEAD is that merge: exactly two parents, the second the pull request's head.
 set -euo pipefail
@@ -59,8 +62,8 @@ run_everything() {
 }
 
 if [[ $event != pull_request ]]; then
-  echo "event $event: not a pull request, every check runs"
-  emit true true
+  echo "event $event: not a pull request, every check runs but the advisories"
+  emit true false
   exit 0
 fi
 
