@@ -28,6 +28,7 @@ make verify           # build, fmt check, clippy -D warnings, tests
 make rust-fmt         # cargo fmt --all
 make rust-clippy
 make rust-deny        # cargo deny --workspace check (network)
+make rust-deny-offline  # without the advisories, after cargo fetch --locked (CI's rust job)
 make check            # pre-commit on all files
 make check-stage      # pre-commit on staged files only
 make mk-common-update # refresh shared .mk snippets

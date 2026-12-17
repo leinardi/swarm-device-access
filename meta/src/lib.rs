@@ -20,8 +20,8 @@
 //! live under `tests/` and run the checks of rust-common's `repo-meta` crate on this repository,
 //! each with this repository's parameters, beside the rules that are this repository's own; this
 //! library holds only the repository the tests read. Every meta-test fails rather than skips when
-//! something it needs is missing, and carries a negative control: a case proving the rule fails
-//! on the input it exists to stop.
+//! something it needs is missing, and has a negative control, here or beside the shared check in
+//! `repo-meta`: a case proving the rule fails on the input it exists to stop.
 
 use repo_meta::Repo;
 
