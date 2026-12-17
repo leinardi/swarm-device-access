@@ -390,7 +390,7 @@ in the same commit, when a reused component changes or an upstream fix is taken.
   merge, a classifier that is missing or fails, or a missing or malformed decision runs everything,
   and `ci-result`'s inline step accepts a skip only on an explicit `false`. A push to `master` skips
   only `audit`, whose advisories the release's own `audit` job and the weekly scan check. A path
-  joins the documentation list only when no gate, test or build reads it.
+  joins the documentation list only when it cannot affect the checks the classifier skips.
 - **Suppressions show their work.** A new `#[expect(...)]`, `# shellcheck disable=` or
   `# droast ignore=` explains why the fix does not apply here, not which rule fired; `#[expect]`
   carries it in `reason = "..."` and droast in `reason="..."`.

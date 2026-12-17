@@ -21,7 +21,8 @@
 #
 # Appends exactly two lines to <output-file> ($GITHUB_OUTPUT in CI): code=<true|false> (false only
 # when every changed path is documentation no gate reads) and deps=<true|false> (true when a path
-# is an input of make rust-deny, so ci.yaml's audit job checks the advisories). Diagnostics,
+# is an input of make rust-deny or a path it does not know, so ci.yaml's audit job checks the
+# advisories). Diagnostics,
 # ::warning included, go to stdout, never to the output file. It fails closed: when it cannot prove
 # which paths a pull request changes, both are true and every job runs. Off pull requests code is
 # true and deps false: a push or a dispatch runs every job but audit, whose advisories the
@@ -100,9 +101,10 @@ while IFS= read -r -d '' path; do
   *.md | docs/*.png | docs/*.svg | docs/*.webmanifest | docs/*.css | docs/*.html | docs/*.json | \
     docs/*.toml | overrides/*.html | tools/docs/pyproject.toml | tools/docs/uv.lock | \
     zensical.toml | LICENSE | .coderabbit.yaml | .serena/*) ;;
-  # 4. Anything else.
+  # 4. Anything else: it may be anything, so every check runs, the advisories included.
   *)
     code=true
+    deps=true
     ;;
   esac
 done <"$diff_file"

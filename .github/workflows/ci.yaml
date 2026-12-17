@@ -259,7 +259,7 @@ jobs:
   # checked out: on a pull request, the merge commit GitHub built (its first parent is the base,
   # hence fetch-depth: 2), never the pull request as it is now, so a re-run decides the same. code is
   # false only when every changed path is documentation no gate reads; deps is true when a path is an
-  # input of make rust-deny. The script fails closed (when it cannot prove what a pull request
+  # input of make rust-deny or one it does not know. The script fails closed (when it cannot prove what a pull request
   # changed, both are true; off pull requests code is true and deps false), and it is the only writer
   # of these outputs: rust, image and audit skip only on an explicit 'false', and ci-result accepts
   # their skip only then.

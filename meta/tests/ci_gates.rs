@@ -352,7 +352,7 @@ fn classifier_cases() -> [ChangeCase; 17] {
             "a docs file of an unknown kind",
             |repo| repo.write("docs/x.py", "x\n"),
             true,
-            false,
+            true,
         ),
         (
             "a move from src into docs",
@@ -423,7 +423,7 @@ fn classifier_cases() -> [ChangeCase; 17] {
             "an unknown path",
             |repo| repo.write("something.txt", "x\n"),
             true,
-            false,
+            true,
         ),
     ]
 }
@@ -997,6 +997,17 @@ fn result_step_problems(ci: &Value, needed: &BTreeSet<&str>) -> Vec<String> {
             problems.push(format!("ci-result does not check {job}"));
         }
     }
+    for (variable, expected) in [
+        ("EVENT", "${{ github.event_name }}"),
+        ("CODE", "${{ needs.changes.outputs.code }}"),
+        ("DEPS", "${{ needs.changes.outputs.deps }}"),
+    ] {
+        if read(variable) != Some(expected) {
+            problems.push(format!(
+                "ci-result does not read {variable} from {expected}"
+            ));
+        }
+    }
     if read("ALL") != Some("${{ join(needs.*.result, ' ') }}") {
         problems.push("ci-result does not read ALL".to_owned());
     }
@@ -1107,7 +1118,13 @@ fn the_docs_only_skip_wiring_rules() {
     let repo = meta::repo();
     let ci = repo.read(CI_WORKFLOW);
     let integration = repo.read(INTEGRATION_WORKFLOW);
-    let cases: [(&str, String, String, &str); 15] = [
+    let cases: [(&str, String, String, &str); 16] = [
+        (
+            "ci-result without the DEPS binding",
+            ci.replacen("          DEPS: ${{ needs.changes.outputs.deps }}\n", "", 1),
+            integration.clone(),
+            "ci-result does not read DEPS from",
+        ),
         (
             "an audit that skips on anything but false",
             ci.replacen(
