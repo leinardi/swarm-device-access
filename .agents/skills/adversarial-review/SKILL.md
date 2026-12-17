@@ -50,7 +50,7 @@ green. Load only what the diff touches.
 | `meta/**`, `testenv/**` | `AGENTS.md`; the comment heading each test | a meta-test that can skip or pass on nothing is a finding; the integration harness's image identity check |
 | `tests/testdata/**` | `docs/internal/rust-port.md` (1.x fixtures) | frozen 1.x captures: an edited or regenerated one is a finding unless it comes from running the 1.x code |
 | `.github/ci-changes.rules` | `AGENTS.md` ("Only `changes` decides a skip"); `meta/tests/ci_gates.rs` | a `none` rule covers only what no skipped check reads; the dependency inputs come first |
-| `scripts/check-*.sh` | the script's header comment | the check still fails on what it exists to stop |
+| `.license-headers.conf` | make-common's README, "The licence header hook" | every source file is still governed, and the rules still refuse what they exist to stop |
 | `.pre-commit-config.yaml`, `droast.toml`, `[workspace.lints]`, `clippy.toml` | `AGENTS.md` (coding rules); `meta/tests/toolchain.rs`, `meta/tests/vacuous_flags.rs`, `meta/tests/ci_gates.rs`, `meta/tests/dockerfiles.rs`, `meta/tests/workspace_lints.rs` | no lint disabled or narrowed, no hook dropped; *A new suppression has to show its work* below |
 
 **`src/cgroup/{api,ebpf,v1,v2}.rs` port NVIDIA-derived code** (from libnvidia-container, Apache
