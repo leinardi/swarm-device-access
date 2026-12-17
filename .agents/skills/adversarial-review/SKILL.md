@@ -59,13 +59,13 @@ paragraph and a modification notice under it; a diff that reformats or relicense
 finding, whatever else it does.
 
 A meta-test under `meta/tests` guards a claim nothing else checks: the Rust release, zig,
-cargo-zigbuild, `rust-std` and ShellCheck pins, Trivy never pinned, the Dockerfile's five stages
-and the `prebuilt` target's binary, the CI gates, the
-workspace lints, the Docker read/write boundary. Try to make the guarded thing go wrong and see
-whether the test still notices. A test that passes because its input is empty, its rule never ran
-or its negative control is missing is a false pass, and so is one whose scratch repository runs git
-without `testenv_core::gitenv::isolate` (repo-meta's `ScratchRepo` does), which under the commit
-hook acts on the real index.
+cargo-zigbuild, `rust-std` and ShellCheck pins, Trivy never pinned, the Dockerfile's five stages and
+the `prebuilt` target's binary, the CI gates, the release's unprivileged build, the workspace lints,
+the Docker read/write boundary. Try to make the guarded thing go wrong and see whether the test
+still notices. A test that passes because its input is empty, its rule never ran or its negative
+control is missing is a false pass, and so is one whose scratch repository runs git without
+`testenv_core::gitenv::isolate` (repo-meta's `ScratchRepo` does), which under the commit hook acts
+on the real index.
 
 No skill matches (bash, Makefile, `.mk/**`, plain YAML, Markdown, workflows)? Fall back to the
 passes and the invariants below. **Same rigor** — an unmatched language is not a lighter
@@ -254,6 +254,19 @@ Facts the evidence has to be read against:
   privileges for the integration suite, no network for cargo-deny) is unverified, not passed.
 - A change to `release.yaml` or `ci.yaml`'s `image` job must leave `docs/internal/release.md` ("What
   CI proves") still true.
+- The release compiles its binaries only in the `build` job: `contents: read`, no `release`
+  environment, no secret, no registry login, and a cache only that job writes. The `release` job
+  compiles nothing (no cargo, zig, npm or make, no image target but `prebuilt`) and restores no
+  Actions cache, since any job on `master` can write one: `setup-qemu-action` and
+  `setup-buildx-action` restore one unless `cache-image` and `cache-binary` are `false`. Anything
+  that gives the first access, or the second a build, is **critical** (`meta/tests/release.rs`).
+- The `release` job takes a built binary only from a `build` that succeeded, by the attempt that
+  built it and the sha256 it recorded, and only for a platform `release-mode` asks to rebuild: a
+  published binary wins. Its condition names no result of `build`, so a recovery that rebuilds
+  nothing survives a failed one. Every job after the skippable `dependabot` job writes out its
+  condition, since the implicit `success()` is false on a dispatch. The wait for the audit comes
+  before the last look at the remote's tags, and both before the first step that publishes. A change
+  that breaks one of these is a finding.
 - A CI skip decided anywhere but by gh-composite-actions' `ci-changes` with the base's
   `.github/ci-changes.rules`, a condition that skips on anything but an explicit `code=false` (or
   `deps=false` for `audit`), a `ci-result` job that checks out the commit, can be skipped or judges
