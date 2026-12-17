@@ -293,9 +293,9 @@ symlink.
   Migrating from 1.x table (`docs/migration.md`) in the same commit; any other difference is a defect.
 - Every Rust and shell source, Dockerfile, the Makefile and the repo-local `.mk` fragments carry the
   Apache-2.0 header (the IntelliJ `Apache-2.0` copyright profile), with the year of the file's first
-  commit, after any shebang or Dockerfile parser directive. `scripts/check-license-headers.sh` (the
-  `check-license-headers` hook) checks the whole tree; `src/cgroup/{api,ebpf,v1,v2}.rs` keep
-  NVIDIA's header, and make-common's files and Rust fixtures under `testdata/` are exempt. A Rust
+  commit, after any shebang or Dockerfile parser directive. The `check-license-headers` hook, from
+  make-common, checks the whole tree with `.license-headers.conf`; `src/cgroup/{api,ebpf,v1,v2}.rs`
+  keep NVIDIA's header, and make-common's files and Rust fixtures under `testdata/` are exempt. A Rust
   file reused from swarm-scheduler-exporter or swarm-rootless-docker adds the provenance comment of
   [`docs/internal/rust-port.md`](docs/internal/rust-port.md) below the header, complete, and never
   the MIT block.
@@ -416,7 +416,7 @@ Run before considering an edit done. `make check` applies to every row.
 | `deployments/docker/Dockerfile`, `droast.toml`, `.dockerignore` | `cargo test --locked -p meta --test dockerfiles --test toolchain` (droast runs in `make check`); gh-composite-actions' `check-pinned-bases` with `--tag-only dhi.io` on the Dockerfile; `make rust-release-dist`, then `make image-build-test`, and with QEMU `make image-build-test IMAGE_PLATFORM=linux/arm64 IMAGE_TEST_TIER=reduced`; `make docker-build` (all need a `dhi.io` login) |
 | `.mk/rust-release.mk`, `.mk/image.mk`, `scripts/image-test.sh` | `make rust-release-dist`, then `make image-build-test` (pinned zig on PATH) and the arm64 run above, `cargo test --locked -p meta --test toolchain`; keep `docs/internal/release.md#what-ci-proves` true |
 | `.trivyignore.yaml` | every entry scoped to paths or purls, with a statement and an `expired_at`; scan the prebuilt image with the latest Trivy as `trivy-gate` runs it (`--ignore-unfixed --severity HIGH,CRITICAL --ignorefile .trivyignore.yaml`) |
-| `scripts/check-license-headers.sh` | `pre-commit run check-license-headers --all-files` |
+| `.license-headers.conf` | `pre-commit run check-license-headers --all-files --verbose` |
 | `meta/**` | `make verify` |
 | `.github/workflows/**`, `.github/dependabot.yml` | `pre-commit run actionlint --all-files`, `cargo test --locked -p meta` (Rust release, zig, rust-std and ShellCheck pins, Trivy never pinned, vacuous flags, required gates, skipped hooks and jobs, cache keys, the Python release, no build in the release's privileged job); reason through each trigger the workflow has (pull request, fork pull request, push, dispatch, schedule); for `release.yaml`, keep `docs/internal/release.md` in step and dispatch a dry run once CI passed on the commit; for `ci.yaml`'s `image` job, keep `docs/internal/release.md#what-ci-proves` true |
 | `.github/ci-changes.rules` | `cargo test --locked -p meta --test ci_gates`; keep the skip rule above and `docs/internal/release.md#required-checks` true |

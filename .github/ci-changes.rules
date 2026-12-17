@@ -60,6 +60,7 @@ code,deps  .editorconfig
 code,deps  .gitattributes
 code,deps  .gitignore
 code,deps  .idea/*
+code,deps  .license-headers.conf
 code,deps  .markdownlint-cli2.yaml
 code,deps  .prettierignore
 code,deps  .prettierrc.json
