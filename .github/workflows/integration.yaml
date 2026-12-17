@@ -63,9 +63,24 @@ jobs:
       - name: Decide whether the changed paths can affect the suite
         id: changes
         if: env.FROM_FORK != 'true'
+        # On a pull request the base branch's classifier decides, never the copy under review: a pull
+        # request that edits scripts/ci-changes.sh is judged by the rules it would replace (and, a .sh
+        # being a gate input, runs everything). When the base has no classifier, or its commit was not
+        # fetched, nothing is written: the empty outputs run every job and the integration suite.
         env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: scripts/ci-changes.sh "${GITHUB_EVENT_NAME}" "${GITHUB_OUTPUT}" "${PR_HEAD_SHA}"
+        run: |
+          set -euo pipefail
+          classifier=scripts/ci-changes.sh
+          if [[ ${GITHUB_EVENT_NAME} == pull_request ]]; then
+            classifier="${RUNNER_TEMP}/ci-changes.sh"
+            if ! git show "${BASE_SHA}:scripts/ci-changes.sh" >"${classifier}" 2>/dev/null; then
+              echo "::warning::The base branch has no scripts/ci-changes.sh to decide with; every check runs"
+              exit 0
+            fi
+          fi
+          bash "${classifier}" "${GITHUB_EVENT_NAME}" "${GITHUB_OUTPUT}" "${PR_HEAD_SHA}"
 
       - name: Set up Rust
         if: env.FROM_FORK != 'true' && (github.event_name != 'pull_request' || steps.changes.outputs.code != 'false')

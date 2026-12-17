@@ -512,6 +512,105 @@ fn ci_changes_falls_back_to_running_everything() {
     assert_eq!(appended, decision(false, false));
 }
 
+/// Runs a workflow step's `run` text with bash in `dir`, with `env`, isolated from a commit
+/// hook's git environment; each stream kept apart.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the meta-test runs the workflow step it checks; the ban is for the service"
+)]
+fn run_step(dir: &Path, run: &str, env: &[(&str, &str)]) -> Run {
+    let output = gitenv::isolate(
+        std::process::Command::new("bash")
+            .args(["-c", run])
+            .current_dir(dir)
+            .envs(env.iter().copied()),
+    )
+    .output()
+    .unwrap_or_else(|error| panic!("run the step: {error}"));
+    Run {
+        success: output.status.success(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
+/// A classifier stub that writes one fixed decision, whatever changed.
+fn stub_classifier(code: bool) -> String {
+    format!("#!/usr/bin/env bash\nprintf 'code={code}\\ndeps={code}\\n' >>\"$2\"\n")
+}
+
+/// ci.yaml's changes step, run as written: on a pull request the base branch's classifier
+/// decides, whatever the copy under review says, and a base without one writes nothing, so every
+/// job runs.
+#[test]
+fn the_changes_step_decides_with_the_base_classifier() {
+    let workflow = read_yaml(CI_WORKFLOW);
+    let step = steps(&workflow, "changes")
+        .iter()
+        .find(|step| text(step, "id") == "changes")
+        .unwrap_or_else(|| panic!("ci.yaml has no changes step"));
+    let run = text(step, "run");
+
+    // base: the classifier (or none); the pull request: a classifier that says the opposite.
+    let decide = |base: Option<bool>| {
+        let scratch = ScratchRepo::new();
+        scratch.write("README.md", "# readme\n");
+        if let Some(code) = base {
+            scratch.write("scripts/ci-changes.sh", &stub_classifier(code));
+        }
+        scratch.git(&["add", "-A"]);
+        scratch.git(&["commit", "-q", "-m", "base"]);
+        let base_sha = rev_parse(&scratch, "HEAD");
+        scratch.git(&["switch", "-q", "-c", "pr"]);
+        scratch.write(
+            "scripts/ci-changes.sh",
+            &stub_classifier(!base.unwrap_or(true)),
+        );
+        scratch.git(&["add", "-A"]);
+        scratch.git(&["commit", "-q", "-m", "change"]);
+        let head = rev_parse(&scratch, "HEAD");
+        scratch.git(&["switch", "-q", "main"]);
+        scratch.git(&["merge", "-q", "--no-ff", "-m", "merge", "pr"]);
+        let output = scratch.path().join(".git").join("ci-output");
+        std::fs::write(&output, "").unwrap_or_else(|error| panic!("write the output: {error}"));
+        let temp = scratch.path().join(".git").join("runner-temp");
+        std::fs::create_dir(&temp).unwrap_or_else(|error| panic!("create the temp dir: {error}"));
+        let path = |path: &Path| {
+            path.to_str()
+                .unwrap_or_else(|| panic!("not UTF-8"))
+                .to_owned()
+        };
+        let (output_path, temp_path) = (path(&output), path(&temp));
+        let run = run_step(
+            scratch.path(),
+            run,
+            &[
+                ("GITHUB_EVENT_NAME", "pull_request"),
+                ("GITHUB_OUTPUT", &output_path),
+                ("RUNNER_TEMP", &temp_path),
+                ("BASE_SHA", &base_sha),
+                ("PR_HEAD_SHA", &head),
+            ],
+        );
+        let written =
+            std::fs::read_to_string(&output).unwrap_or_else(|error| panic!("read: {error}"));
+        (run, written)
+    };
+
+    for code in [true, false] {
+        let (run, written) = decide(Some(code));
+        assert!(run.success, "{}{}", run.stdout, run.stderr);
+        assert_eq!(written, decision(code, code), "the base said code={code}");
+    }
+    let (run, written) = decide(None);
+    assert!(run.success, "{}{}", run.stdout, run.stderr);
+    assert!(
+        written.is_empty(),
+        "a base without a classifier wrote {written:?}"
+    );
+    assert!(run.stdout.contains("::warning::"), "{}", run.stdout);
+}
+
 /// Runs ci-result.sh on `needs` (`<job>=<result>` lines) with `event` and `code`.
 fn ci_result(needs: &str, event: &str, code: Option<&str>) -> Run {
     let mut env = vec![("EVENT", event)];
@@ -681,8 +780,22 @@ fn result_cases() -> Vec<ResultCase> {
             false,
         ),
         (
-            "an unknown job",
+            "a job a pull request adds, succeeded",
             format!("{}other=success\n", needs(&[])),
+            pr,
+            Some("true"),
+            true,
+        ),
+        (
+            "a job a pull request adds, skipped",
+            format!("{}other=skipped\n", needs(&[])),
+            pr,
+            Some("false"),
+            false,
+        ),
+        (
+            "a job a pull request adds, failed",
+            format!("{}other=failure\n", needs(&[])),
             pr,
             Some("true"),
             false,
@@ -823,6 +936,7 @@ fn skip_wiring_problems(ci: &Value, integration: &Value, result_script: &str) ->
     }
 
     problems.extend(suite_problems(integration));
+    problems.extend(trusted_copy_problems(ci, integration));
     problems
 }
 
@@ -857,6 +971,65 @@ fn suite_problems(integration: &Value) -> Vec<String> {
     problems
 }
 
+/// The env a step needs to read the base branch's copy of a script.
+const BASE_SHA_ENV: &str = "${{ github.event.pull_request.base.sha }}";
+
+/// The problems of the trusted copies: on a pull request both workflows decide with the base
+/// branch's `ci-changes.sh` (the same step text in each) and `ci-result` validates with the base
+/// branch's `ci-result.sh`, after a checkout that fetched the base.
+fn trusted_copy_problems(ci: &Value, integration: &Value) -> Vec<String> {
+    let mut problems = Vec::new();
+    let decide = |workflow: &Value, job: &str| {
+        steps(workflow, job)
+            .iter()
+            .find(|step| text(step, "id") == "changes")
+            .cloned()
+    };
+    let base_env = |step: &Value| {
+        step.get("env")
+            .and_then(|env| env.get("BASE_SHA"))
+            .and_then(Value::as_str)
+            == Some(BASE_SHA_ENV)
+    };
+    let ci_step = decide(ci, "changes");
+    let integration_step = decide(integration, "integration");
+    for (file, step) in [
+        ("ci.yaml", &ci_step),
+        ("integration.yaml", &integration_step),
+    ] {
+        let Some(step) = step else { continue };
+        if !text(step, "run").contains("git show \"${BASE_SHA}:scripts/ci-changes.sh\"")
+            || !base_env(step)
+        {
+            problems.push(format!(
+                "{file}: the changes step does not run the base branch's classifier"
+            ));
+        }
+    }
+    if let (Some(ci_step), Some(integration_step)) = (&ci_step, &integration_step)
+        && text(ci_step, "run") != text(integration_step, "run")
+    {
+        problems.push("the two changes steps run different scripts".to_owned());
+    }
+
+    let result_steps = steps(ci, "ci-result");
+    let validate = result_steps
+        .iter()
+        .position(|step| text(step, "run").contains("scripts/ci-result.sh"));
+    if let Some(index) = validate {
+        let step = &result_steps[index];
+        if !text(step, "run").contains("git show \"${BASE_SHA}:scripts/ci-result.sh\"")
+            || !base_env(step)
+        {
+            problems.push("ci-result does not run the base branch's validator".to_owned());
+        }
+        if !result_steps[..index].iter().any(deep_checkout) {
+            problems.push("ci-result reads the base without a fetch-depth: 2 checkout".to_owned());
+        }
+    }
+    problems
+}
+
 /// The docs-only skip is wired as decided: `rust` and `image` skip only on the changes job's
 /// explicit `false`, both workflows decide with ci-changes.sh on a two-deep checkout, ci-result
 /// runs ci-result.sh on a checkout and expects exactly the jobs it needs, and every suite step of
@@ -879,7 +1052,29 @@ fn the_docs_only_skip_wiring_rules() {
     let ci = repo.read(CI_WORKFLOW);
     let integration = repo.read(INTEGRATION_WORKFLOW);
     let script = repo.read("scripts/ci-result.sh");
-    let cases: [(&str, String, String, String, &str); 5] = [
+    let cases: [(&str, String, String, String, &str); 7] = [
+        (
+            "ci-result validating with the copy under review",
+            ci.replacen(
+                "git show \"${BASE_SHA}:scripts/ci-result.sh\" >\"${validator}\"",
+                "cat scripts/ci-result.sh >\"${validator}\"",
+                1,
+            ),
+            integration.clone(),
+            script.clone(),
+            "ci-result does not run the base branch's validator",
+        ),
+        (
+            "integration deciding with the copy under review",
+            ci.clone(),
+            integration.replacen(
+                "git show \"${BASE_SHA}:scripts/ci-changes.sh\" >\"${classifier}\"",
+                "cat scripts/ci-changes.sh >\"${classifier}\"",
+                1,
+            ),
+            script.clone(),
+            "integration.yaml: the changes step does not run the base branch's classifier",
+        ),
         (
             "a rust condition that skips on anything but false",
             ci.replacen(CI_RUN_IF, "needs.changes.outputs.code == 'true'", 1),

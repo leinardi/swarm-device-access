@@ -18,7 +18,9 @@
 # allowed. Reads one <job>=<result> line per needed job on stdin (the workflow flattens toJSON(needs)
 # with jq, so this needs only bash), and EVENT, CODE and DEPS from the environment (the event name
 # and the changes job's outputs). It fails unless it reads exactly one line for each job of
-# EXPECTED, so a truncated or partial list cannot pass.
+# EXPECTED, so a truncated or partial list cannot pass. A job it does not know may appear once and
+# must succeed: on a pull request ci.yaml runs the base branch's copy of this script, which does
+# not know a job the pull request adds, and holds that job to success, never to a skip.
 #
 # A skipped job passes only where a skip is allowed: conventional-commits off pull requests, and
 # rust and image on a pull request whose changes job wrote exactly code=false. Every other result
@@ -41,6 +43,7 @@ allowed_skip() {
 
 declare -A results=()
 problems=()
+failed=()
 while IFS= read -r line || [[ -n $line ]]; do
   if [[ ! $line =~ ^([a-z][a-z-]*)=([a-z_]+)$ ]]; then
     problems+=("malformed line: '$line'")
@@ -52,16 +55,16 @@ while IFS= read -r line || [[ -n $line ]]; do
   for name in "${EXPECTED[@]}"; do
     if [[ $name == "$job" ]]; then known=true; fi
   done
-  if [[ $known == false ]]; then
-    problems+=("unknown job: $job")
-  elif [[ -v results[$job] ]]; then
+  if [[ -v results[$job] ]]; then
     problems+=("duplicate job: $job")
   else
     results[$job]=$result
+    if [[ $known == false && $result != "success" ]]; then
+      failed+=("$job: $result")
+    fi
   fi
 done
 
-failed=()
 for job in "${EXPECTED[@]}"; do
   if [[ ! -v results[$job] ]]; then
     problems+=("missing job: $job")
