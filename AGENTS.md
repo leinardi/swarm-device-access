@@ -314,8 +314,9 @@ Shared by every `leinardi/*` repository.
   `conventional-commits` and the `ci-result` aggregator; the reviewdog jobs on pull requests),
   `integration.yaml` (the testenv suite against a real Docker), `release.yaml` (`guard`, `ci-green`,
   `audit`, `build`, `release`; [`docs/internal/release.md`](docs/internal/release.md)),
-  `scheduled-scan.yaml` (weekly: `trivy-gate` on the published `:latest` and cargo-deny on
-  `master`), `pre-commit-warmup.yaml` and `docs.yaml` (the documentation site: a strict build on
+  `scheduled-scan.yaml` (weekly: `trivy-gate` on the published `:latest`, cargo-deny on
+  `master`, and `trivyignore-refresh`'s pull request for the expiring Trivy exceptions),
+  `pre-commit-warmup.yaml` and `docs.yaml` (the documentation site: a strict build on
   pull requests, the Pages deploy from `master`). Shared steps come from
   [gh-composite-actions](https://github.com/leinardi/gh-composite-actions), pinned by SHA.
   `.trivyignore.yaml` holds the scans' accepted findings.
