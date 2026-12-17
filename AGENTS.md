@@ -305,9 +305,9 @@ symlink.
 
 Shared by every `leinardi/*` repository.
 
-- **Workflows:** `ci.yaml` (`pre-commit-all`, `rust`, `image`, `conventional-commits` and the
-  `ci-result` aggregator; the reviewdog jobs on pull requests), `integration.yaml` (the testenv
-  suite against a real Docker), `release.yaml` (`guard`, `ci-green`, `audit`, `release`;
+- **Workflows:** `ci.yaml` (`changes`, `pre-commit-all`, `rust`, `image`, `conventional-commits`
+  and the `ci-result` aggregator; the reviewdog jobs on pull requests), `integration.yaml` (the
+  testenv suite against a real Docker), `release.yaml` (`guard`, `ci-green`, `audit`, `release`;
   [`docs/internal/release.md`](docs/internal/release.md)), `scheduled-scan.yaml` (weekly:
   `trivy-gate` on the published `:latest` and cargo-deny on `master`), `pre-commit-warmup.yaml` and
   `docs.yaml` (the documentation site: a strict build on pull requests, the Pages deploy from
@@ -382,6 +382,12 @@ in the same commit, when a reused component changes or an upstream fix is taken.
 - **Deletion smell.** Removing a user-visible surface (flag, key, label, metric, documented
   behavior) and flipping its test to assert absence needs a line in `README.md` or `docs/**` that
   retires it; a commit message is not enough.
+- **Only `changes` decides a skip.** A CI job may be skipped only when `scripts/ci-changes.sh`
+  (`ci.yaml`'s `changes` job, `integration.yaml`'s `changes` step) finds that the checked-out
+  merge commit's paths cannot affect it. It fails closed: an unknown path, a commit it cannot prove
+  is the pull request's merge, or a missing or malformed decision runs everything, and `ci-result`
+  (`scripts/ci-result.sh`) accepts a skip only on an explicit `false`. A push to `master` skips
+  nothing. A path joins the documentation list only when no gate, test or build reads it.
 - **Suppressions show their work.** A new `#[expect(...)]`, `# shellcheck disable=` or
   `# droast ignore=` explains why the fix does not apply here, not which rule fired; `#[expect]`
   carries it in `reason = "..."` and droast in `reason="..."`.

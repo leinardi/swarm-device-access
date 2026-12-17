@@ -253,6 +253,9 @@ Facts the evidence has to be read against:
   privileges for the integration suite, no network for cargo-deny) is unverified, not passed.
 - A change to `release.yaml` or `ci.yaml`'s `image` job must leave `docs/internal/release.md` ("What
   CI proves") still true.
+- A CI skip decided anywhere but `scripts/ci-changes.sh`, a skip `ci-result` accepts without
+  the explicit `code=false`, or a path added to that script's documentation list that a gate, test
+  or build reads is a finding (AGENTS.md, "Only `changes` decides a skip").
 
 ## Report
 

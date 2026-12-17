@@ -242,8 +242,10 @@ being released:
   tests, the meta-tests among them, the docs and cargo-deny) and `pre-commit-all` (every hook on
   every file). These replace the release's old `test` job (clippy and the workspace tests).
 - **The packaging was tested on that commit.** `ci-result` needs the `image` job, which runs on
-  every pull request and every push, with no path filter. It builds the static binaries with
-  `make rust-release-binaries`, the release's own make target, checks that they are static and
+  every push and every pull request that changes more than documentation; only
+  `scripts/ci-changes.sh` decides that, and the push run the release reads never skips it. It
+  builds the static binaries with `make rust-release-binaries`, the release's own make target,
+  checks that they are static and
   carry no path of the runner (the old `rust-static` job's checks), then builds the `prebuilt` image
   target from them for both platforms:
   - **linux/amd64, the full suite** (`scripts/image-test.sh --tier full`): the image is the
@@ -263,7 +265,8 @@ being released:
   The daemon against a real Docker, with BPF device rules written and the upgrade and rollback
   against the pinned 1.x image, is `integration.yaml`'s job, not this one: it runs
   `make test-integration` with `SDA_IT_ENFORCE=1` and `SDA_IT_REQUIRE_RELOAD=1` (failing if any
-  test skipped) on every pull request and every push to `master`, against the image's default
+  test skipped) on every push to `master` and every pull request that changes more than
+  documentation (the same `scripts/ci-changes.sh` decision, inside the job), against the image's default
   target, built in Docker from the same source and pins. It replaces the release's old
   `integration` job. `ci-result` cannot need a job of another workflow, so `ci-green` reads that push
   run's `integration` job separately ([Required checks](#required-checks)).
@@ -505,15 +508,21 @@ needs a required status check for that; it requires `ci-result`. The rulesets ar
 `gh api`: a change to them is a pull request there.
 
 The check to require is `ci-result`, set there as `default_branch_required_checks = ["ci-result"]`.
-`ci-result` needs every other gate of `ci.yaml` (`pre-commit-all`, `conventional-commits`, `rust`
-and `image`) and fails unless each one succeeded; `conventional-commits` alone may be skipped, off
-pull requests. A new `ci.yaml` job therefore becomes required by joining `ci-result`'s `needs`, not
-the ruleset, and GitHub counting a skipped required job as passing is why the jobs themselves are
-not listed. The reviewdog annotation jobs (`actionlint`, `pre-commit-hooks`, `markdownlint`,
-`shellcheck`, `yamllint`) stay optional: they duplicate `pre-commit-all` as inline comments. The
-`integration` job runs in its own workflow, which `ci-result` cannot need; on a pull request from a
-fork it reports as `integration (fork: not run)`, so requiring it by name would block every fork
-pull request.
+`ci-result` needs every other gate of `ci.yaml` (`changes`, `pre-commit-all`,
+`conventional-commits`, `rust` and `image`) and fails unless each one succeeded, with two exceptions
+decided by `scripts/ci-result.sh`: `conventional-commits` may be skipped off pull requests, and
+`rust` and `image` on a pull request whose `changes` job found documentation alone (exactly
+`code=false`, from `scripts/ci-changes.sh`). A new `ci.yaml` job therefore becomes required by
+joining `ci-result`'s `needs`, not the ruleset, and GitHub counting a skipped required job as
+passing is why the jobs themselves are not listed. The reviewdog annotation jobs (`actionlint`,
+`pre-commit-hooks`, `markdownlint`, `shellcheck`, `yamllint`) stay optional: they duplicate
+`pre-commit-all` as inline comments. The `integration` job runs in its own workflow, which
+`ci-result` cannot need; on a pull request from a fork it reports as `integration (fork: not run)`,
+so requiring it by name would block every fork pull request. It is no required check:
+`require-ci-green` reads it by name on the exact push SHA, and a push run always runs the suite. A
+same-repository pull request that changes documentation alone runs the job too, which then reports a
+notice instead of running the suite, as a fork pull request does; the skip is inside the job, so the
+job always reports.
 
 The release does not depend on the rule: it reads `ci-result` of the commit's `ci.yaml` push run
 and `integration` of its `integration.yaml` push run itself (`require-ci-green`, once for each).

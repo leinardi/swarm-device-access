@@ -67,7 +67,9 @@ make check           # runs the full pre-commit suite (clippy, droast, shellchec
 make check-stage     # same, but only on staged files
 ```
 
-CI runs the same checks on every pull request in `.github/workflows/ci.yaml`.
+CI runs the same checks on every pull request in `.github/workflows/ci.yaml`. A pull request that
+changes only documentation skips the Rust build, the image and the integration suite
+(`scripts/ci-changes.sh` decides); the push to `master` that merges it runs them all.
 
 The Dockerfile is linted by [droast](https://github.com/immanuwell/dockerfile-roast) (Dockerfile
 Roast) with the policy in `droast.toml`. pre-commit builds droast from source, so `make check`
