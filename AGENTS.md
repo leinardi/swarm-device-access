@@ -74,9 +74,9 @@ release the `shellcheck-py` hook wraps (CI installs it with gh-composite-actions
 `setup-shellcheck`).
 
 The static Rust builds (`make rust-release-binaries`) link with zig through cargo-zigbuild and
-refuse any release on PATH but the ones the Makefile pins. That file records the zig,
-cargo-zigbuild and `rust-std` pins; the Dockerfile's build stage carries copies, and CI and the
-release pass the zig and cargo-zigbuild versions to gh-composite-actions' `setup-zigbuild`, all of
+refuse any release on PATH but the ones the Makefile pins. That file records the zig, cargo-zigbuild
+and `rust-std` pins; the Dockerfile's build stage carries copies, and CI and the release pass the
+zig and cargo-zigbuild versions and x86_64 digests to gh-composite-actions' `setup-zigbuild`, all of
 which `meta/tests/toolchain.rs` keeps equal. CI and the release build the binaries with this one
 target, and the image's `prebuilt` target COPYs them (`make image-build-prebuilt`), so the image
 binary is the release asset byte for byte; `scripts/image-test.sh` tests that image in three tiers
@@ -85,13 +85,15 @@ binary is the release asset byte for byte; `scripts/image-test.sh` tests that im
 The meta crate's tests (`meta/tests`, run by `make rust-test`) guard the tooling itself: the pins
 and Trivy never pinned, the Dockerfile's frontend and its five stages (two targets, `runtime` and
 `prebuilt`, on one tag-pinned `base`), the CI gates and which jobs a change may skip (`ci_gates.rs`:
-the rules in `.github/ci-changes.rules` and the workflow wiring that applies them), the rust-common
-git pins (one `vX.Y.Z` tag, `version` its `<major>.<minor>`), flags that make a gate pass on
-nothing, and the Rust boundaries. Most run rust-common's `repo-meta` checks with this repository's
-parameters (a scratch repository runs git through `testenv_core::gitenv::isolate`); the boundaries
-are local. They need only git, make and cargo, never skip, and have a negative control each, here or
-beside the shared check in `repo-meta`. The `lychee` hook checks the relative links and fragments in
-the Markdown.
+the rules in `.github/ci-changes.rules` and the workflow wiring that applies them), that the release
+compiles its binaries in a job with no write access and publishes from one that builds nothing
+(`release.rs`, which runs the release's assembling step), the rust-common git pins (one `vX.Y.Z`
+tag, `version` its `<major>.<minor>`), flags that make a gate pass on nothing, and the Rust
+boundaries. Most run rust-common's `repo-meta` checks with this repository's parameters (a scratch
+repository runs git through `testenv_core::gitenv::isolate`); the boundaries are local. They need
+only git, make, cargo and `jq`, never skip, and have a negative control each, here or beside the
+shared check in `repo-meta`. The `lychee` hook checks the relative links and fragments in the
+Markdown.
 
 ### Generated or vendored: never hand-edit
 
@@ -311,10 +313,10 @@ Shared by every `leinardi/*` repository.
 - **Workflows:** `ci.yaml` (`changes`, `pre-commit-all`, `rust`, `image`, `audit`,
   `conventional-commits` and the `ci-result` aggregator; the reviewdog jobs on pull requests),
   `integration.yaml` (the testenv suite against a real Docker), `release.yaml` (`guard`, `ci-green`,
-  `audit`, `release`; [`docs/internal/release.md`](docs/internal/release.md)), `scheduled-scan.yaml`
-  (weekly: `trivy-gate` on the published `:latest` and cargo-deny on `master`),
-  `pre-commit-warmup.yaml` and `docs.yaml` (the documentation site: a strict build on pull requests,
-  the Pages deploy from `master`). Shared steps come from
+  `audit`, `build`, `release`; [`docs/internal/release.md`](docs/internal/release.md)),
+  `scheduled-scan.yaml` (weekly: `trivy-gate` on the published `:latest` and cargo-deny on
+  `master`), `pre-commit-warmup.yaml` and `docs.yaml` (the documentation site: a strict build on
+  pull requests, the Pages deploy from `master`). Shared steps come from
   [gh-composite-actions](https://github.com/leinardi/gh-composite-actions), pinned by SHA.
   `.trivyignore.yaml` holds the scans' accepted findings.
 - **Jobs:** every job sets `timeout-minutes` (a composite action cannot time out its own steps).
@@ -335,20 +337,22 @@ Shared by every `leinardi/*` repository.
   warm-up's exact `python_version` (`ci_gates.rs`). The Rust cache is `Swatinem/rust-cache` with
   `shared-key: ci`, saved on `master` only (the `image` job under `ci-static`, `integration.yaml`
   under `ci-integration`; one writer each, and never a `key` beside `shared-key`, which the action
-  ignores); the release writes its own, `prefix-key: release`. No image build uses a layer cache:
-  the prebuilt target is the base plus one COPY.
+  ignores); the release's `build` job writes its own, `prefix-key: release`, and the `release` job
+  restores no cache. No image build uses a layer cache: the prebuilt target is the base plus one
+  COPY.
 - **pre-commit** is pinned to the same version in CI, the warm-up and the
   `gha-pre-commit-reviewdog-actions` jobs.
 - **Release:** `release.yaml` is a `workflow_dispatch` with an optional `version` and a `dry_run`,
   built from gh-composite-actions (`release-version`, `require-ci-green`, `require-job-success`,
   `release-mode`, `toolchain-record`, `toolchain-recover`, `check-pinned-bases`, `trivy-gate`,
-  `binary-attestation-status`, `setup-zigbuild`, `setup-cargo-deny`). svu derives the version from
-  the commits only when none is given, and is installed only then, so a version entered by hand
-  releases even when GitHub's release downloads fail. Trivy is never pinned: `trivy-gate` installs
-  its latest release. A push to `master` that merges a Dependabot pull request releases a patch on
-  its own when only Dependabot's work is unreleased and one commit is a `fix(deps)`
-  (gh-reusable-workflows' `dependabot-release` with `ecosystems: docker cargo`); every other push
-  stops at that job.
+  `binary-attestation-status`, `setup-zigbuild`, `setup-cargo-deny`). Its `build` job compiles the
+  binaries with `contents: read` and no secret; the `release` job, the only one that can write,
+  takes them by sha256 and runs no cargo, zig or make. svu derives the version from the commits only
+  when none is given, and is installed only then, so a version entered by hand releases even when
+  GitHub's release downloads fail. Trivy is never pinned: `trivy-gate` installs its latest release.
+  A push to `master` that merges a Dependabot pull request releases a patch on its own when only
+  Dependabot's work is unreleased and one commit is a `fix(deps)` (gh-reusable-workflows'
+  `dependabot-release` with `ecosystems: docker cargo`); every other push stops at that job.
 - **Dependabot:** monthly, `cooldown: default-days: 7`, labels `dependencies` and `ci`, one group
   per ecosystem. The shipped ecosystems use `fix(deps)`: `cargo` (with `prefix-development:
   chore(deps)` and separate production and development groups) and `docker` (the runtime base's
@@ -414,7 +418,7 @@ Run before considering an edit done. `make check` applies to every row.
 | `.trivyignore.yaml` | every entry scoped to paths or purls, with a statement and an `expired_at`; scan the prebuilt image with the latest Trivy as `trivy-gate` runs it (`--ignore-unfixed --severity HIGH,CRITICAL --ignorefile .trivyignore.yaml`) |
 | `scripts/check-license-headers.sh` | `pre-commit run check-license-headers --all-files` |
 | `meta/**` | `make verify` |
-| `.github/workflows/**`, `.github/dependabot.yml` | `pre-commit run actionlint --all-files`, `cargo test --locked -p meta` (Rust release, zig, rust-std and ShellCheck pins, Trivy never pinned, vacuous flags, required gates, skipped hooks and jobs, cache keys, the Python release); reason through each trigger the workflow has (pull request, fork pull request, push, dispatch, schedule); for `release.yaml`, keep `docs/internal/release.md` in step and dispatch a dry run once CI passed on the commit; for `ci.yaml`'s `image` job, keep `docs/internal/release.md#what-ci-proves` true |
+| `.github/workflows/**`, `.github/dependabot.yml` | `pre-commit run actionlint --all-files`, `cargo test --locked -p meta` (Rust release, zig, rust-std and ShellCheck pins, Trivy never pinned, vacuous flags, required gates, skipped hooks and jobs, cache keys, the Python release, no build in the release's privileged job); reason through each trigger the workflow has (pull request, fork pull request, push, dispatch, schedule); for `release.yaml`, keep `docs/internal/release.md` in step and dispatch a dry run once CI passed on the commit; for `ci.yaml`'s `image` job, keep `docs/internal/release.md#what-ci-proves` true |
 | `.github/ci-changes.rules` | `cargo test --locked -p meta --test ci_gates`; keep the skip rule above and `docs/internal/release.md#required-checks` true |
 | `.pre-commit-config.yaml`, `Makefile`, `.mk/**` | `make check`, `cargo test --locked -p meta`, `make help` |
 | `scripts/hooks/rustfmt-on-edit.sh` | shellcheck (in `make check`); no test package: run it once by editing a `.rs` file in Claude Code |

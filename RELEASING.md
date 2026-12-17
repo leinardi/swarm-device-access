@@ -21,8 +21,8 @@ bump". A merged Dependabot pull request with a `fix(deps)` commit releases a pat
 
 ## When something fails
 
-Use "Re-run all jobs" on the failed run (not "Re-run failed jobs", unless `audit` itself failed),
-or dispatch again with the same `version` while `master` still points at the tagged commit. The
-recovery reuses what was already published for each platform and builds only what is missing; a
-wrong release gets a new version, never a moved tag. See
+Use "Re-run all jobs" on the failed run (not "Re-run failed jobs", unless `audit` itself failed), or
+dispatch again with the same `version` while `master` still points at the tagged commit. The
+recovery reuses what was already published for each platform and takes only what is missing from a
+new build; a wrong release gets a new version, never a moved tag. See
 [Recovering a failed publish](docs/internal/release.md#recovering-a-failed-publish).

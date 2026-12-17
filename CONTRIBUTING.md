@@ -12,6 +12,7 @@
   these when needed; droast is built from source, which needs `cargo`
 - A local `shellcheck` at the release the `shellcheck-py` hook in `.pre-commit-config.yaml` wraps:
   droast's required ShellCheck bridge runs the one on PATH
+- [`jq`](https://jqlang.org/), for the meta-test that runs the release workflow's assembling step
 - For the static release binaries only (`make rust-release-dist`): the zig and cargo-zigbuild
   releases the Makefile pins, on PATH; QEMU (binfmt) to run the arm64 image tests on another
   architecture
