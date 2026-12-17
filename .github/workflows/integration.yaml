@@ -66,7 +66,8 @@ jobs:
         # On a pull request the base branch's classifier decides, never the copy under review: a pull
         # request that edits scripts/ci-changes.sh is judged by the rules it would replace (and, a .sh
         # being a gate input, runs everything). When the base has no classifier, or its commit was not
-        # fetched, nothing is written: the empty outputs run every job and the integration suite.
+        # fetched, or when it fails, nothing is written: the empty outputs run every job and the
+        # integration suite, and the step itself succeeds, so a classifier fault never stops a check.
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -80,7 +81,9 @@ jobs:
               exit 0
             fi
           fi
-          bash "${classifier}" "${GITHUB_EVENT_NAME}" "${GITHUB_OUTPUT}" "${PR_HEAD_SHA}"
+          if ! bash "${classifier}" "${GITHUB_EVENT_NAME}" "${GITHUB_OUTPUT}" "${PR_HEAD_SHA}"; then
+            echo "::warning::scripts/ci-changes.sh failed; every check runs"
+          fi
 
       - name: Set up Rust
         if: env.FROM_FORK != 'true' && (github.event_name != 'pull_request' || steps.changes.outputs.code != 'false')

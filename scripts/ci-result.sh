@@ -45,7 +45,7 @@ declare -A results=()
 problems=()
 failed=()
 while IFS= read -r line || [[ -n $line ]]; do
-  if [[ ! $line =~ ^([a-z][a-z-]*)=([a-z_]+)$ ]]; then
+  if [[ ! $line =~ ^([A-Za-z_][A-Za-z0-9_-]*)=([a-z_]+)$ ]]; then
     problems+=("malformed line: '$line'")
     continue
   fi

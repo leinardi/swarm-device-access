@@ -528,7 +528,12 @@ run from the base branch, never from the copy under review: the `changes` steps 
 `scripts/ci-changes.sh` (none there: nothing is written, so every job and the suite run), and
 `ci-result` the base's `scripts/ci-result.sh` (none there: every needed job must succeed). The
 base's validator holds a job the pull request adds to success, never to a skip, until the change
-that adds it is merged.
+that adds it is merged. Retiring or renaming a needed job therefore takes two pull requests: the
+first drops the old name from `EXPECTED` (and adds the new job, held to success by the base's
+validator) while the old job still runs; the second, judged by the merged validator, removes the old
+job from `ci.yaml`. A classifier that fails, like a missing one, writes nothing, and `rust`, `image`
+and the suite still run when the `changes` job fails (`!cancelled()`), so a classifier fault costs
+no evidence; `ci-result` fails on it all the same.
 
 The release does not depend on the rule: it reads `ci-result` of the commit's `ci.yaml` push run
 and `integration` of its `integration.yaml` push run itself (`require-ci-green`, once for each).

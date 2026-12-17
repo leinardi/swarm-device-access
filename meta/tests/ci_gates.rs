@@ -159,8 +159,7 @@ const INTEGRATION_WORKFLOW: &str = ".github/workflows/integration.yaml";
 
 /// The condition `rust` and `image` run on: everything but a pull request whose changes job wrote
 /// exactly `code=false`, so a missing or malformed output runs them.
-const CI_RUN_IF: &str =
-    "github.event_name != 'pull_request' || needs.changes.outputs.code != 'false'";
+const CI_RUN_IF: &str = "${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.code != 'false') }}";
 
 /// The condition every suite step of integration.yaml after its changes step runs on.
 const SUITE_RUN_IF: &str = "env.FROM_FORK != 'true' && (github.event_name != 'pull_request' || steps.changes.outputs.code != 'false')";
@@ -552,19 +551,20 @@ fn the_changes_step_decides_with_the_base_classifier() {
     let run = text(step, "run");
 
     // base: the classifier (or none); the pull request: a classifier that says the opposite.
-    let decide = |base: Option<bool>| {
+    let decide = |base: Option<String>| {
         let scratch = ScratchRepo::new();
         scratch.write("README.md", "# readme\n");
-        if let Some(code) = base {
-            scratch.write("scripts/ci-changes.sh", &stub_classifier(code));
+        if let Some(classifier) = &base {
+            scratch.write("scripts/ci-changes.sh", classifier);
         }
         scratch.git(&["add", "-A"]);
         scratch.git(&["commit", "-q", "-m", "base"]);
         let base_sha = rev_parse(&scratch, "HEAD");
         scratch.git(&["switch", "-q", "-c", "pr"]);
+        // The copy under review always claims documentation alone.
         scratch.write(
             "scripts/ci-changes.sh",
-            &stub_classifier(!base.unwrap_or(true)),
+            &format!("{}# the copy under review\n", stub_classifier(false)),
         );
         scratch.git(&["add", "-A"]);
         scratch.git(&["commit", "-q", "-m", "change"]);
@@ -597,18 +597,28 @@ fn the_changes_step_decides_with_the_base_classifier() {
         (run, written)
     };
 
-    for code in [true, false] {
-        let (run, written) = decide(Some(code));
-        assert!(run.success, "{}{}", run.stdout, run.stderr);
-        assert_eq!(written, decision(code, code), "the base said code={code}");
-    }
-    let (run, written) = decide(None);
+    // The base decides, even against the copy under review.
+    let (run, written) = decide(Some(stub_classifier(true)));
     assert!(run.success, "{}{}", run.stdout, run.stderr);
-    assert!(
-        written.is_empty(),
-        "a base without a classifier wrote {written:?}"
-    );
-    assert!(run.stdout.contains("::warning::"), "{}", run.stdout);
+    assert_eq!(written, decision(true, true), "the base said code=true");
+    // The control: a base that agrees with the copy under review is followed too.
+    let (run, written) = decide(Some(stub_classifier(false)));
+    assert!(run.success, "{}{}", run.stdout, run.stderr);
+    assert_eq!(written, decision(false, false), "the base said code=false");
+    // A base without a classifier, and a classifier that fails, write nothing, so every job runs,
+    // and the step succeeds with a warning.
+    for (name, base) in [
+        ("no classifier", None),
+        (
+            "a failing classifier",
+            Some("#!/usr/bin/env bash\nexit 3\n".to_owned()),
+        ),
+    ] {
+        let (run, written) = decide(base);
+        assert!(run.success, "{name}: {}{}", run.stdout, run.stderr);
+        assert!(written.is_empty(), "{name}: wrote {written:?}");
+        assert!(run.stdout.contains("::warning::"), "{name}: {}", run.stdout);
+    }
 }
 
 /// Runs ci-result.sh on `needs` (`<job>=<result>` lines) with `event` and `code`.
@@ -782,6 +792,13 @@ fn result_cases() -> Vec<ResultCase> {
         (
             "a job a pull request adds, succeeded",
             format!("{}other=success\n", needs(&[])),
+            pr,
+            Some("true"),
+            true,
+        ),
+        (
+            "a job a pull request adds, with a digit and an underscore",
+            format!("{}build_2=success\n", needs(&[])),
             pr,
             Some("true"),
             true,
@@ -1045,14 +1062,72 @@ fn the_docs_only_skip_is_wired() {
     assert!(problems.is_empty(), "{problems:#?}");
 }
 
+/// The `env:` line a step needs to read the base branch's copy of a script.
+const BASE_SHA_LINE: &str = "          BASE_SHA: ${{ github.event.pull_request.base.sha }}\n";
+
+/// `text` with the last occurrence of `from` replaced by `to`.
+fn replace_last(text: &str, from: &str, to: &str) -> String {
+    let index = text
+        .rfind(from)
+        .unwrap_or_else(|| panic!("{from:?} is not in the text"));
+    format!("{}{to}{}", &text[..index], &text[index + from.len()..])
+}
+
 /// The negative control of the wiring check: each edit it exists to stop is reported.
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "a table of data, one row per mutation: splitting it would only scatter the cases"
+)]
 fn the_docs_only_skip_wiring_rules() {
     let repo = meta::repo();
     let ci = repo.read(CI_WORKFLOW);
     let integration = repo.read(INTEGRATION_WORKFLOW);
     let script = repo.read("scripts/ci-result.sh");
-    let cases: [(&str, String, String, String, &str); 7] = [
+    let cases: [(&str, String, String, String, &str); 12] = [
+        (
+            "the ci.yaml changes step without BASE_SHA",
+            ci.replacen(BASE_SHA_LINE, "", 1),
+            integration.clone(),
+            script.clone(),
+            "ci.yaml: the changes step does not run the base branch's classifier",
+        ),
+        (
+            "the integration.yaml changes step without BASE_SHA",
+            ci.clone(),
+            integration.replacen(BASE_SHA_LINE, "", 1),
+            script.clone(),
+            "integration.yaml: the changes step does not run the base branch's classifier",
+        ),
+        (
+            "the ci-result validator without BASE_SHA",
+            replace_last(&ci, BASE_SHA_LINE, ""),
+            integration.clone(),
+            script.clone(),
+            "ci-result does not run the base branch's validator",
+        ),
+        (
+            "two changes steps that differ",
+            ci.clone(),
+            integration.replacen(
+                "scripts/ci-changes.sh failed; every check runs",
+                "the classifier failed",
+                1,
+            ),
+            script.clone(),
+            "the two changes steps run different scripts",
+        ),
+        (
+            "a shallow ci-result checkout",
+            replace_last(
+                &ci,
+                "          fetch-depth: 2\n",
+                "          fetch-depth: 1\n",
+            ),
+            integration.clone(),
+            script.clone(),
+            "ci-result reads the base without a fetch-depth: 2 checkout",
+        ),
         (
             "ci-result validating with the copy under review",
             ci.replacen(

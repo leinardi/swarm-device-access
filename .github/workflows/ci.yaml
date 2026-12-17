@@ -280,7 +280,8 @@ jobs:
         # On a pull request the base branch's classifier decides, never the copy under review: a pull
         # request that edits scripts/ci-changes.sh is judged by the rules it would replace (and, a .sh
         # being a gate input, runs everything). When the base has no classifier, or its commit was not
-        # fetched, nothing is written: the empty outputs run every job and the integration suite.
+        # fetched, or when it fails, nothing is written: the empty outputs run every job and the
+        # integration suite, and the step itself succeeds, so a classifier fault never stops a check.
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -294,17 +295,20 @@ jobs:
               exit 0
             fi
           fi
-          bash "${classifier}" "${GITHUB_EVENT_NAME}" "${GITHUB_OUTPUT}" "${PR_HEAD_SHA}"
+          if ! bash "${classifier}" "${GITHUB_EVENT_NAME}" "${GITHUB_OUTPUT}" "${PR_HEAD_SHA}"; then
+            echo "::warning::scripts/ci-changes.sh failed; every check runs"
+          fi
 
   # The Rust workspace: the same workspace-wide commands as make verify-rust and the pre-commit hooks,
   # plus cargo-deny (advisories, licences, bans and sources; the advisory database needs the
   # network), at the release the release's audit runs. The toolchain matches rust-toolchain.toml.
   # The tests include the meta crate's. The cache is saved only on master, the one ref whose caches
   # every pull request can restore, under shared-key ci, which pre-commit-all restores too. Skipped
-  # only on a pull request whose changes job found documentation alone; never on a push.
+  # only on a pull request whose changes job found documentation alone; never on a push, and not
+  # when the changes job itself failed (!cancelled(): ci-result still fails on that).
   rust:
     needs: changes
-    if: github.event_name != 'pull_request' || needs.changes.outputs.code != 'false'
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.code != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -379,7 +383,7 @@ jobs:
   # missing secret fails the job.
   image:
     needs: changes
-    if: github.event_name != 'pull_request' || needs.changes.outputs.code != 'false'
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.code != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
