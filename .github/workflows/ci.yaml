@@ -529,13 +529,13 @@ jobs:
 
   # The one check that stands for the rest, for the branch ruleset to require and for release.yaml
   # to gate on: GitHub counts a skipped required job as passing, so this job runs always and
-  # decides, with scripts/ci-result.sh. Every needed job must succeed, with two exceptions: the
-  # pull-request-only conventional-commits job is skipped on a push or a dispatch, and rust and image
-  # are skipped on a pull request whose changes job wrote exactly code=false. On a pull request the
-  # base branch's copy of the script decides, never the copy under review; a base without one is
-  # held to the rule it had, every job succeeding. The reviewdog jobs only annotate pull requests and
-  # are not needed: pre-commit-all is the gate they annotate for. The integration workflow is a
-  # separate check.
+  # decides. Every needed job must succeed, with two exceptions: the pull-request-only
+  # conventional-commits job is skipped on a push or a dispatch, and rust and image are skipped on a
+  # pull request whose changes job wrote exactly code=false. The decision is this step, inline as it
+  # was before the docs-only skip: no checkout and no script, so only this workflow decides, and the
+  # meta-tests run the step as written (meta/tests/ci_gates.rs). The reviewdog jobs only annotate
+  # pull requests and are not needed: pre-commit-all is the gate they annotate for. The integration
+  # workflow is a separate check.
   ci-result:
     if: always()
     needs:
@@ -548,38 +548,48 @@ jobs:
     timeout-minutes: 5
 
     steps:
-      # The merge commit and its first parent, the base, whose validator a pull request runs.
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 2
-          persist-credentials: false
-
-      # jq flattens the needs to one <job>=<result> line each, so the decision itself is plain bash
-      # the meta-tests run (meta/tests/ci_gates.rs). A push runs the commit's own validator, which
-      # master's history reviewed; a pull request runs its base's, and when the base has none (or its
-      # commit was not fetched) it accepts no skip at all.
+      # Each needed job's result by name, and ALL every needed job's result: a needed job this step
+      # does not check fails it, as a missing result does. A new needed job gets its env line and its
+      # check line here (the wiring test fails until needs and env agree).
       - name: Check the needed jobs
         env:
-          NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
           CODE: ${{ needs.changes.outputs.code }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          ALL: ${{ join(needs.*.result, ' ') }}
+          CHANGES: ${{ needs.changes.result }}
+          PRE_COMMIT_ALL: ${{ needs.pre-commit-all.result }}
+          CONVENTIONAL_COMMITS: ${{ needs.conventional-commits.result }}
+          RUST: ${{ needs.rust.result }}
+          IMAGE: ${{ needs.image.result }}
         run: |
           set -euo pipefail
-          validator=scripts/ci-result.sh
-          if [[ ${EVENT} == pull_request ]]; then
-            validator="${RUNNER_TEMP}/ci-result.sh"
-            if ! git show "${BASE_SHA}:scripts/ci-result.sh" >"${validator}" 2>/dev/null; then
-              echo "::warning::The base branch has no scripts/ci-result.sh; every needed job must succeed"
-              failed="$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key): \(.value.result)"' <<<"${NEEDS}")"
-              if [[ -n ${failed} ]]; then
-                echo "::error::Needed jobs did not succeed:"
-                echo "${failed}"
-                exit 1
-              fi
-              echo "Every needed job succeeded."
-              exit 0
+          failed=()
+          checked=0
+          # check <job> <result> <whether a skip is allowed>: anything but success, or an allowed
+          # skip, fails.
+          check() {
+            checked=$((checked + 1))
+            if [[ $2 == success || ($2 == skipped && $3 == true) ]]; then
+              return 0
             fi
+            failed+=("$1: ${2:-no result}")
+          }
+          off_pr=false
+          if [[ ${EVENT:-} != pull_request ]]; then off_pr=true; fi
+          docs_only=false
+          if [[ ${EVENT:-} == pull_request && ${CODE:-} == false ]]; then docs_only=true; fi
+          check changes "${CHANGES:-}" false
+          check pre-commit-all "${PRE_COMMIT_ALL:-}" false
+          check conventional-commits "${CONVENTIONAL_COMMITS:-}" "${off_pr}"
+          check rust "${RUST:-}" "${docs_only}"
+          check image "${IMAGE:-}" "${docs_only}"
+          read -r -a all <<<"${ALL:-}"
+          if [[ ${#all[@]} -ne ${checked} ]]; then
+            failed+=("ci-result needs ${#all[@]} jobs but checks ${checked}")
           fi
-          jq -r 'to_entries[] | "\(.key)=\(.value.result)"' <<<"${NEEDS}" | bash "${validator}"
+          if [[ ${#failed[@]} -gt 0 ]]; then
+            echo "::error::Needed jobs did not succeed:"
+            printf '%s\n' "${failed[@]}"
+            exit 1
+          fi
+          echo "Every needed job succeeded."

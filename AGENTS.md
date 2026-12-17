@@ -384,11 +384,11 @@ in the same commit, when a reused component changes or an upstream fix is taken.
   retires it; a commit message is not enough.
 - **Only `changes` decides a skip.** A CI job may be skipped only when `scripts/ci-changes.sh`
   (`ci.yaml`'s `changes` job, `integration.yaml`'s `changes` step) finds that the checked-out merge
-  commit's paths cannot affect it. It fails closed: an unknown path, a commit it cannot prove is the
-  pull request's merge, or a missing or malformed decision runs everything, and `ci-result`
-  (`scripts/ci-result.sh`) accepts a skip only on an explicit `false`. A push to `master` skips
-  nothing. On a pull request both scripts run from the base branch, never from the copy under
-  review. A path joins the documentation list only when no gate, test or build reads it.
+  commit's paths cannot affect it; on a pull request the base branch's copy decides, never the copy
+  under review. It fails closed: an unknown path, a commit it cannot prove is the pull request's
+  merge, a classifier that is missing or fails, or a missing or malformed decision runs everything,
+  and `ci-result`'s inline step accepts a skip only on an explicit `false`. A push to `master` skips
+  nothing. A path joins the documentation list only when no gate, test or build reads it.
 - **Suppressions show their work.** A new `#[expect(...)]`, `# shellcheck disable=` or
   `# droast ignore=` explains why the fix does not apply here, not which rule fired; `#[expect]`
   carries it in `reason = "..."` and droast in `reason="..."`.

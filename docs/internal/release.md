@@ -510,30 +510,23 @@ needs a required status check for that; it requires `ci-result`. The rulesets ar
 The check to require is `ci-result`, set there as `default_branch_required_checks = ["ci-result"]`.
 `ci-result` needs every other gate of `ci.yaml` (`changes`, `pre-commit-all`,
 `conventional-commits`, `rust` and `image`) and fails unless each one succeeded, with two exceptions
-decided by `scripts/ci-result.sh`: `conventional-commits` may be skipped off pull requests, and
-`rust` and `image` on a pull request whose `changes` job found documentation alone (exactly
-`code=false`, from `scripts/ci-changes.sh`). A new `ci.yaml` job therefore becomes required by
-joining `ci-result`'s `needs`, not the ruleset (and `EXPECTED` in `scripts/ci-result.sh` and the
-`needs()` fixture of `meta/tests/ci_gates.rs` in the same change; the wiring test fails until the
-three agree), and GitHub counting a skipped required job as passing is why the jobs themselves are
-not listed. The reviewdog annotation jobs (`actionlint`, `pre-commit-hooks`, `markdownlint`,
-`shellcheck`, `yamllint`) stay optional: they duplicate `pre-commit-all` as inline comments. The
-`integration` job runs in its own workflow, which `ci-result` cannot need; on a pull request from a
-fork it reports as `integration (fork: not run)`, so requiring it by name would block every fork
-pull request. It is no required check: `require-ci-green` reads it by name on the exact push SHA,
-and a push run always runs the suite. A same-repository pull request that changes documentation
-alone runs the job too, which then reports a notice instead of running the suite, as a fork pull
-request does; the skip is inside the job, so the job always reports. On a pull request both scripts
-run from the base branch, never from the copy under review: the `changes` steps run the base's
-`scripts/ci-changes.sh` (none there: nothing is written, so every job and the suite run), and
-`ci-result` the base's `scripts/ci-result.sh` (none there: every needed job must succeed). The
-base's validator holds a job the pull request adds to success, never to a skip, until the change
-that adds it is merged. Retiring or renaming a needed job therefore takes two pull requests: the
-first drops the old name from `EXPECTED` (and adds the new job, held to success by the base's
-validator) while the old job still runs; the second, judged by the merged validator, removes the old
-job from `ci.yaml`. A classifier that fails, like a missing one, writes nothing, and `rust`, `image`
-and the suite still run when the `changes` job fails (`!cancelled()`), so a classifier fault costs
-no evidence; `ci-result` fails on it all the same.
+its inline step decides: `conventional-commits` may be skipped off pull requests, and `rust` and
+`image` on a pull request whose `changes` job found documentation alone (exactly `code=false`, from
+`scripts/ci-changes.sh`). A new `ci.yaml` job therefore becomes required by joining `ci-result`'s
+`needs`, not the ruleset, and with it the step's `env:` (its result by name) and a `check` line; the
+step fails while `needs` holds a job it does not check, and the wiring test until the three agree.
+GitHub counting a skipped required job as passing is why the jobs themselves are not listed. The
+reviewdog annotation jobs (`actionlint`, `pre-commit-hooks`, `markdownlint`, `shellcheck`,
+`yamllint`) stay optional: they duplicate `pre-commit-all` as inline comments. The `integration` job
+runs in its own workflow, which `ci-result` cannot need; on a pull request from a fork it reports as
+`integration (fork: not run)`, so requiring it by name would block every fork pull request. It is no
+required check: `require-ci-green` reads it by name on the exact push SHA, and a push run always
+runs the suite. A same-repository pull request that changes documentation alone runs the job too,
+which then reports a notice instead of running the suite, as a fork pull request does; the skip is
+inside the job, so the job always reports. On a pull request the `changes` steps run the base
+branch's `scripts/ci-changes.sh`, never the copy under review; a base without one, or a classifier
+that fails, writes nothing, so every job and the suite run, and `rust` and `image` also run when the
+`changes` job itself fails (`!cancelled()`), while `ci-result` fails on it.
 
 The release does not depend on the rule: it reads `ci-result` of the commit's `ci.yaml` push run
 and `integration` of its `integration.yaml` push run itself (`require-ci-green`, once for each).

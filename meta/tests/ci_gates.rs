@@ -21,7 +21,7 @@
 //! file, with this workflow's jobs.
 //!
 //! The docs-only skip is this repository's own: `scripts/ci-changes.sh` is run on scratch
-//! repositories with real merge commits, `scripts/ci-result.sh` on every kind of needs list, and
+//! repositories with real merge commits, ci.yaml's ci-result step as written on every kind of result, and
 //! the wiring of both workflows is read from their YAML, each with a negative control.
 
 use std::collections::BTreeSet;
@@ -153,7 +153,7 @@ fn ci_structure_rules() {
     );
 }
 
-// --- The docs-only skip: scripts/ci-changes.sh decides, scripts/ci-result.sh accepts. ---
+// --- The docs-only skip: scripts/ci-changes.sh decides, ci.yaml's ci-result step accepts. ---
 
 const INTEGRATION_WORKFLOW: &str = ".github/workflows/integration.yaml";
 
@@ -522,6 +522,8 @@ fn run_step(dir: &Path, run: &str, env: &[(&str, &str)]) -> Run {
         std::process::Command::new("bash")
             .args(["-c", run])
             .current_dir(dir)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .envs(env.iter().copied()),
     )
     .output()
@@ -621,221 +623,171 @@ fn the_changes_step_decides_with_the_base_classifier() {
     }
 }
 
-/// Runs ci-result.sh on `needs` (`<job>=<result>` lines) with `event` and `code`.
-fn ci_result(needs: &str, event: &str, code: Option<&str>) -> Run {
-    let mut env = vec![("EVENT", event)];
-    if let Some(code) = code {
-        env.push(("CODE", code));
+/// The ci-result step of ci.yaml.
+fn ci_result_step(ci: &Value) -> Option<&Value> {
+    steps(ci, "ci-result")
+        .iter()
+        .find(|step| text(step, "name") == "Check the needed jobs")
+}
+
+/// Each job `ci-result` needs, and the env variable its step reads the job's result from.
+const RESULT_ENV: [(&str, &str); 5] = [
+    ("changes", "CHANGES"),
+    ("pre-commit-all", "PRE_COMMIT_ALL"),
+    ("conventional-commits", "CONVENTIONAL_COMMITS"),
+    ("rust", "RUST"),
+    ("image", "IMAGE"),
+];
+
+/// One run of the ci-result step: its name, the event, `CODE` (unset when `None`), the results
+/// that are not `success`, the results `ALL` holds beyond the checked jobs', and whether it
+/// passes.
+struct ResultCase {
+    name: &'static str,
+    event: &'static str,
+    code: Option<&'static str>,
+    overrides: &'static [(&'static str, &'static str)],
+    extra: &'static [&'static str],
+    passes: bool,
+}
+
+/// Runs ci.yaml's ci-result step, as written, on `case`.
+fn ci_result(step: &Value, case: &ResultCase) -> Run {
+    let mut env = vec![("EVENT".to_owned(), case.event.to_owned())];
+    if let Some(code) = case.code {
+        env.push(("CODE".to_owned(), code.to_owned()));
     }
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    run_script(&root, "scripts/ci-result.sh", &[], &env, needs)
-}
-
-/// Every job `ci-result` needs, each `success` unless `overrides` names it.
-fn needs(overrides: &[(&str, &str)]) -> String {
-    [
-        "changes",
-        "pre-commit-all",
-        "conventional-commits",
-        "rust",
-        "image",
-    ]
-    .iter()
-    .fold(String::new(), |mut lines, job| {
-        let result = overrides
+    let mut all = Vec::new();
+    for (job, variable) in RESULT_ENV {
+        let result = case
+            .overrides
             .iter()
-            .find(|(name, _)| name == job)
+            .find(|(name, _)| *name == job)
             .map_or("success", |(_, result)| result);
-        lines.push_str(job);
-        lines.push('=');
-        lines.push_str(result);
-        lines.push('\n');
-        lines
-    })
+        env.push((variable.to_owned(), result.to_owned()));
+        all.push(result);
+    }
+    all.extend_from_slice(case.extra);
+    env.push(("ALL".to_owned(), all.join(" ")));
+    let pairs: Vec<(&str, &str)> = env
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    run_step(&root, text(step, "run"), &pairs)
 }
 
-/// One ci-result.sh case: its name, the needed jobs' lines, the event, `CODE` (unset when
-/// `None`) and whether it passes.
-type ResultCase = (
-    &'static str,
-    String,
-    &'static str,
-    Option<&'static str>,
-    bool,
-);
+const DOCS_SKIPS: &[(&str, &str)] = &[("rust", "skipped"), ("image", "skipped")];
 
-/// ci-result.sh's cases: the allowed skips, the same skips where they are not allowed, every other
-/// result, and every incomplete or malformed list.
-#[expect(
-    clippy::too_many_lines,
-    reason = "a table of data, one row per case: splitting it would only scatter the cases"
-)]
+/// The cases of the ci-result step: the allowed skips, the same skips where they are not allowed,
+/// every other result, a missing result and a needed job the step does not check.
 fn result_cases() -> Vec<ResultCase> {
-    let docs_skips = [("rust", "skipped"), ("image", "skipped")];
+    let case = |name, event, code, overrides, passes| ResultCase {
+        name,
+        event,
+        code,
+        overrides,
+        extra: &[],
+        passes,
+    };
     let pr = "pull_request";
     vec![
-        ("all success", needs(&[]), pr, Some("true"), true),
-        (
-            "all success on a push",
-            needs(&[]),
-            "push",
-            Some("true"),
-            true,
-        ),
-        (
-            "docs-only skips",
-            needs(&docs_skips),
-            pr,
-            Some("false"),
-            true,
-        ),
-        (
-            "skips with code=true",
-            needs(&docs_skips),
-            pr,
-            Some("true"),
-            false,
-        ),
-        (
-            "skips with code empty",
-            needs(&docs_skips),
-            pr,
-            Some(""),
-            false,
-        ),
-        ("skips with no code", needs(&docs_skips), pr, None, false),
-        (
+        case("all success", pr, Some("true"), &[], true),
+        case("all success on a push", "push", Some("true"), &[], true),
+        case("docs-only skips", pr, Some("false"), DOCS_SKIPS, true),
+        case("skips with code=true", pr, Some("true"), DOCS_SKIPS, false),
+        case("skips with code empty", pr, Some(""), DOCS_SKIPS, false),
+        case("skips with no code", pr, None, DOCS_SKIPS, false),
+        case(
             "skips with code=FALSE",
-            needs(&docs_skips),
             pr,
             Some("FALSE"),
+            DOCS_SKIPS,
             false,
         ),
-        (
-            "skips on a push",
-            needs(&docs_skips),
-            "push",
-            Some("false"),
-            false,
-        ),
-        (
+        case("skips on a push", "push", Some("false"), DOCS_SKIPS, false),
+        case(
             "one skip of image",
-            needs(&[("image", "skipped")]),
             pr,
             Some("true"),
+            &[("image", "skipped")],
             false,
         ),
-        (
-            "a failure",
-            needs(&[("rust", "failure")]),
+        case(
+            "pre-commit-all skipped on a docs-only pull request",
             pr,
-            Some("true"),
+            Some("false"),
+            &[("pre-commit-all", "skipped")],
             false,
         ),
-        (
+        case("a failure", pr, Some("true"), &[("rust", "failure")], false),
+        case(
             "a cancellation",
-            needs(&[("image", "cancelled")]),
             pr,
             Some("true"),
+            &[("image", "cancelled")],
             false,
         ),
-        (
+        case(
             "changes failed",
-            needs(&[("changes", "failure")]),
             pr,
             Some("false"),
+            &[("changes", "failure")],
             false,
         ),
-        (
+        case(
             "changes skipped",
-            needs(&[("changes", "skipped")]),
             pr,
             Some("false"),
+            &[("changes", "skipped")],
             false,
         ),
-        (
+        case("a missing result", pr, Some("true"), &[("rust", "")], false),
+        case(
             "conventional-commits skipped on a push",
-            needs(&[("conventional-commits", "skipped")]),
             "push",
             Some("true"),
+            &[("conventional-commits", "skipped")],
             true,
         ),
-        (
+        case(
             "conventional-commits skipped on a pull request",
-            needs(&[("conventional-commits", "skipped")]),
             pr,
             Some("true"),
+            &[("conventional-commits", "skipped")],
             false,
         ),
-        ("empty input", String::new(), "push", Some("true"), false),
-        (
-            "a lone pre-commit-all",
-            "pre-commit-all=success\n".to_owned(),
-            "push",
-            Some("true"),
-            false,
-        ),
-        (
-            "every job but changes",
-            needs(&[]).replace("changes=success\n", ""),
-            pr,
-            Some("true"),
-            false,
-        ),
-        (
-            "a duplicate",
-            format!("{}rust=success\n", needs(&[])),
-            pr,
-            Some("true"),
-            false,
-        ),
-        (
-            "a job a pull request adds, succeeded",
-            format!("{}other=success\n", needs(&[])),
-            pr,
-            Some("true"),
-            true,
-        ),
-        (
-            "a job a pull request adds, with a digit and an underscore",
-            format!("{}build_2=success\n", needs(&[])),
-            pr,
-            Some("true"),
-            true,
-        ),
-        (
-            "a job a pull request adds, skipped",
-            format!("{}other=skipped\n", needs(&[])),
-            pr,
-            Some("false"),
-            false,
-        ),
-        (
-            "a job a pull request adds, failed",
-            format!("{}other=failure\n", needs(&[])),
-            pr,
-            Some("true"),
-            false,
-        ),
-        (
-            "a malformed line",
-            format!("{}rust success\n", needs(&[])),
-            pr,
-            Some("true"),
-            false,
-        ),
+        ResultCase {
+            name: "a needed job the step does not check",
+            event: pr,
+            code: Some("true"),
+            overrides: &[],
+            extra: &["success"],
+            passes: false,
+        },
     ]
 }
 
-/// ci-result.sh accepts a skip only where it is allowed, and fails on any incomplete or
-/// malformed list of needed jobs.
+/// ci.yaml's ci-result step, run as written, accepts a skip only where it is allowed and fails
+/// on any other result, a missing one, and a needed job it does not check.
 #[test]
 fn ci_result_accepts_only_allowed_skips() {
-    for (name, input, event, code, passes) in result_cases() {
-        let run = ci_result(&input, event, code);
-        assert_eq!(run.success, passes, "{name}: {}{}", run.stdout, run.stderr);
-        if !passes {
-            assert!(run.stdout.contains("::error::"), "{name}: {}", run.stdout);
+    let workflow = read_yaml(CI_WORKFLOW);
+    let step = ci_result_step(&workflow).unwrap_or_else(|| panic!("ci.yaml has no ci-result step"));
+    for case in result_cases() {
+        let run = ci_result(step, &case);
+        assert_eq!(
+            run.success, case.passes,
+            "{}: {}{}",
+            case.name, run.stdout, run.stderr
+        );
+        if !case.passes {
+            assert!(
+                run.stdout.contains("::error::"),
+                "{}: {}",
+                case.name,
+                run.stdout
+            );
         }
     }
 }
@@ -865,9 +817,9 @@ fn deep_checkout(step: &Value) -> bool {
             == Some(2)
 }
 
-/// The problems of the docs-only skip's wiring in ci.yaml (`ci`), integration.yaml
-/// (`integration`) and ci-result.sh (`result_script`).
-fn skip_wiring_problems(ci: &Value, integration: &Value, result_script: &str) -> Vec<String> {
+/// The problems of the docs-only skip's wiring in ci.yaml (`ci`) and integration.yaml
+/// (`integration`).
+fn skip_wiring_problems(ci: &Value, integration: &Value) -> Vec<String> {
     let mut problems = Vec::new();
     let jobs = yaml::jobs(ci);
     let job = |name: &str| ci.get("jobs").and_then(|jobs| jobs.get(name));
@@ -921,39 +873,54 @@ fn skip_wiring_problems(ci: &Value, integration: &Value, result_script: &str) ->
         }
     }
 
-    let result_steps = steps(ci, "ci-result");
-    match result_steps
-        .iter()
-        .position(|step| text(step, "run").contains("scripts/ci-result.sh"))
-    {
-        None => problems.push("ci-result does not run ci-result.sh".to_owned()),
-        Some(index) => {
-            if !result_steps[..index]
-                .iter()
-                .any(|step| text(step, "uses").starts_with("actions/checkout@"))
-            {
-                problems.push("ci-result runs ci-result.sh before a checkout".to_owned());
-            }
-        }
-    }
-    let expected: BTreeSet<&str> = result_script
-        .lines()
-        .find_map(|line| line.strip_prefix("EXPECTED=("))
-        .and_then(|rest| rest.strip_suffix(')'))
-        .map(|list| list.split_whitespace().collect())
-        .unwrap_or_default();
     let needed: BTreeSet<&str> = jobs
         .get("ci-result")
         .map(|job| job.needs.iter().map(String::as_str).collect())
         .unwrap_or_default();
-    if expected != needed {
-        problems.push(format!(
-            "ci-result.sh expects {expected:?}, but ci-result needs {needed:?}"
-        ));
-    }
-
+    problems.extend(result_step_problems(ci, &needed));
     problems.extend(suite_problems(integration));
     problems.extend(trusted_copy_problems(ci, integration));
+    problems
+}
+
+/// The problems of ci.yaml's ci-result step: it reads every needed job's result into a variable
+/// of its own and checks it, reads `ALL`, and runs no script of the repository, so only the
+/// workflow decides.
+fn result_step_problems(ci: &Value, needed: &BTreeSet<&str>) -> Vec<String> {
+    let mut problems = Vec::new();
+    let Some(step) = ci_result_step(ci) else {
+        return vec!["ci-result has no \"Check the needed jobs\" step".to_owned()];
+    };
+    let run = text(step, "run");
+    let env = step.get("env");
+    let read = |variable: &str| {
+        env.and_then(|env| env.get(variable))
+            .and_then(Value::as_str)
+    };
+    for job in needed {
+        let Some((_, variable)) = RESULT_ENV.iter().find(|(name, _)| name == job) else {
+            problems.push(format!(
+                "ci-result needs {job}, which RESULT_ENV does not name"
+            ));
+            continue;
+        };
+        if read(variable) != Some(format!("${{{{ needs.{job}.result }}}}").as_str()) {
+            problems.push(format!("ci-result reads no result for {job}"));
+        }
+        if !run.contains(&format!("check {job} \"${{{variable}:-}}\"")) {
+            problems.push(format!("ci-result does not check {job}"));
+        }
+    }
+    if read("ALL") != Some("${{ join(needs.*.result, ' ') }}") {
+        problems.push("ci-result does not read ALL".to_owned());
+    }
+    if run.contains("scripts/")
+        || steps(ci, "ci-result")
+            .iter()
+            .any(|step| !text(step, "uses").is_empty())
+    {
+        problems.push("ci-result runs a repository script or an action".to_owned());
+    }
     problems
 }
 
@@ -991,9 +958,8 @@ fn suite_problems(integration: &Value) -> Vec<String> {
 /// The env a step needs to read the base branch's copy of a script.
 const BASE_SHA_ENV: &str = "${{ github.event.pull_request.base.sha }}";
 
-/// The problems of the trusted copies: on a pull request both workflows decide with the base
-/// branch's `ci-changes.sh` (the same step text in each) and `ci-result` validates with the base
-/// branch's `ci-result.sh`, after a checkout that fetched the base.
+/// The problems of the trusted classifier: on a pull request both workflows decide with the base
+/// branch's `ci-changes.sh`, with the same step text in each.
 fn trusted_copy_problems(ci: &Value, integration: &Value) -> Vec<String> {
     let mut problems = Vec::new();
     let decide = |workflow: &Value, job: &str| {
@@ -1002,12 +968,6 @@ fn trusted_copy_problems(ci: &Value, integration: &Value) -> Vec<String> {
             .find(|step| text(step, "id") == "changes")
             .cloned()
     };
-    let base_env = |step: &Value| {
-        step.get("env")
-            .and_then(|env| env.get("BASE_SHA"))
-            .and_then(Value::as_str)
-            == Some(BASE_SHA_ENV)
-    };
     let ci_step = decide(ci, "changes");
     let integration_step = decide(integration, "integration");
     for (file, step) in [
@@ -1015,8 +975,13 @@ fn trusted_copy_problems(ci: &Value, integration: &Value) -> Vec<String> {
         ("integration.yaml", &integration_step),
     ] {
         let Some(step) = step else { continue };
+        let base_env = step
+            .get("env")
+            .and_then(|env| env.get("BASE_SHA"))
+            .and_then(Value::as_str)
+            == Some(BASE_SHA_ENV);
         if !text(step, "run").contains("git show \"${BASE_SHA}:scripts/ci-changes.sh\"")
-            || !base_env(step)
+            || !base_env
         {
             problems.push(format!(
                 "{file}: the changes step does not run the base branch's classifier"
@@ -1028,50 +993,21 @@ fn trusted_copy_problems(ci: &Value, integration: &Value) -> Vec<String> {
     {
         problems.push("the two changes steps run different scripts".to_owned());
     }
-
-    let result_steps = steps(ci, "ci-result");
-    let validate = result_steps
-        .iter()
-        .position(|step| text(step, "run").contains("scripts/ci-result.sh"));
-    if let Some(index) = validate {
-        let step = &result_steps[index];
-        if !text(step, "run").contains("git show \"${BASE_SHA}:scripts/ci-result.sh\"")
-            || !base_env(step)
-        {
-            problems.push("ci-result does not run the base branch's validator".to_owned());
-        }
-        if !result_steps[..index].iter().any(deep_checkout) {
-            problems.push("ci-result reads the base without a fetch-depth: 2 checkout".to_owned());
-        }
-    }
     problems
 }
 
 /// The docs-only skip is wired as decided: `rust` and `image` skip only on the changes job's
-/// explicit `false`, both workflows decide with ci-changes.sh on a two-deep checkout, ci-result
-/// runs ci-result.sh on a checkout and expects exactly the jobs it needs, and every suite step of
+/// explicit `false`, both workflows decide with the base branch's ci-changes.sh on a two-deep
+/// checkout, ci-result checks every job it needs inline, and every suite step of
 /// integration.yaml runs unless the same decision says docs only.
 #[test]
 fn the_docs_only_skip_is_wired() {
-    let repo = meta::repo();
-    let problems = skip_wiring_problems(
-        &read_yaml(CI_WORKFLOW),
-        &read_yaml(INTEGRATION_WORKFLOW),
-        &repo.read("scripts/ci-result.sh"),
-    );
+    let problems = skip_wiring_problems(&read_yaml(CI_WORKFLOW), &read_yaml(INTEGRATION_WORKFLOW));
     assert!(problems.is_empty(), "{problems:#?}");
 }
 
 /// The `env:` line a step needs to read the base branch's copy of a script.
 const BASE_SHA_LINE: &str = "          BASE_SHA: ${{ github.event.pull_request.base.sha }}\n";
-
-/// `text` with the last occurrence of `from` replaced by `to`.
-fn replace_last(text: &str, from: &str, to: &str) -> String {
-    let index = text
-        .rfind(from)
-        .unwrap_or_else(|| panic!("{from:?} is not in the text"));
-    format!("{}{to}{}", &text[..index], &text[index + from.len()..])
-}
 
 /// The negative control of the wiring check: each edit it exists to stop is reported.
 #[test]
@@ -1083,78 +1019,15 @@ fn the_docs_only_skip_wiring_rules() {
     let repo = meta::repo();
     let ci = repo.read(CI_WORKFLOW);
     let integration = repo.read(INTEGRATION_WORKFLOW);
-    let script = repo.read("scripts/ci-result.sh");
-    let cases: [(&str, String, String, String, &str); 12] = [
-        (
-            "the ci.yaml changes step without BASE_SHA",
-            ci.replacen(BASE_SHA_LINE, "", 1),
-            integration.clone(),
-            script.clone(),
-            "ci.yaml: the changes step does not run the base branch's classifier",
-        ),
-        (
-            "the integration.yaml changes step without BASE_SHA",
-            ci.clone(),
-            integration.replacen(BASE_SHA_LINE, "", 1),
-            script.clone(),
-            "integration.yaml: the changes step does not run the base branch's classifier",
-        ),
-        (
-            "the ci-result validator without BASE_SHA",
-            replace_last(&ci, BASE_SHA_LINE, ""),
-            integration.clone(),
-            script.clone(),
-            "ci-result does not run the base branch's validator",
-        ),
-        (
-            "two changes steps that differ",
-            ci.clone(),
-            integration.replacen(
-                "scripts/ci-changes.sh failed; every check runs",
-                "the classifier failed",
-                1,
-            ),
-            script.clone(),
-            "the two changes steps run different scripts",
-        ),
-        (
-            "a shallow ci-result checkout",
-            replace_last(
-                &ci,
-                "          fetch-depth: 2\n",
-                "          fetch-depth: 1\n",
-            ),
-            integration.clone(),
-            script.clone(),
-            "ci-result reads the base without a fetch-depth: 2 checkout",
-        ),
-        (
-            "ci-result validating with the copy under review",
-            ci.replacen(
-                "git show \"${BASE_SHA}:scripts/ci-result.sh\" >\"${validator}\"",
-                "cat scripts/ci-result.sh >\"${validator}\"",
-                1,
-            ),
-            integration.clone(),
-            script.clone(),
-            "ci-result does not run the base branch's validator",
-        ),
-        (
-            "integration deciding with the copy under review",
-            ci.clone(),
-            integration.replacen(
-                "git show \"${BASE_SHA}:scripts/ci-changes.sh\" >\"${classifier}\"",
-                "cat scripts/ci-changes.sh >\"${classifier}\"",
-                1,
-            ),
-            script.clone(),
-            "integration.yaml: the changes step does not run the base branch's classifier",
-        ),
+    let cases: [(&str, String, String, &str); 12] = [
         (
             "a rust condition that skips on anything but false",
-            ci.replacen(CI_RUN_IF, "needs.changes.outputs.code == 'true'", 1),
+            ci.replacen(
+                "needs.changes.outputs.code != 'false'",
+                "needs.changes.outputs.code == 'true'",
+                1,
+            ),
             integration.clone(),
-            script.clone(),
             "rust runs on",
         ),
         (
@@ -1165,36 +1038,89 @@ fn the_docs_only_skip_wiring_rules() {
                 1,
             ),
             integration.clone(),
-            script.clone(),
             "without a fetch-depth: 2 checkout",
         ),
         (
             "a suite step without the docs condition",
             ci.clone(),
             integration.replacen(SUITE_RUN_IF, "env.FROM_FORK != 'true'", 1),
-            script.clone(),
             "integration.yaml: \"Set up Rust\" runs on",
-        ),
-        (
-            "ci-result.sh missing a job",
-            ci.clone(),
-            integration.clone(),
-            script.replacen(" image)", ")", 1),
-            "ci-result.sh expects",
         ),
         (
             "the changes job without its deps output",
             ci.replacen("deps: ${{ steps.changes.outputs.deps }}", "", 1),
             integration.clone(),
-            script.clone(),
             "does not declare deps",
         ),
+        (
+            "ci-result without the result of image",
+            ci.replacen("          IMAGE: ${{ needs.image.result }}\n", "", 1),
+            integration.clone(),
+            "ci-result reads no result for image",
+        ),
+        (
+            "ci-result without the check of image",
+            ci.replacen(
+                "          check image \"${IMAGE:-}\" \"${docs_only}\"\n",
+                "",
+                1,
+            ),
+            integration.clone(),
+            "ci-result does not check image",
+        ),
+        (
+            "ci-result without ALL",
+            ci.replacen("          ALL: ${{ join(needs.*.result, ' ') }}\n", "", 1),
+            integration.clone(),
+            "ci-result does not read ALL",
+        ),
+        (
+            "ci-result running a repository script",
+            ci.replacen(
+                "          failed=()\n",
+                "          scripts/decide.sh\n          failed=()\n",
+                1,
+            ),
+            integration.clone(),
+            "ci-result runs a repository script or an action",
+        ),
+        (
+            "the ci.yaml changes step without BASE_SHA",
+            ci.replacen(BASE_SHA_LINE, "", 1),
+            integration.clone(),
+            "ci.yaml: the changes step does not run the base branch's classifier",
+        ),
+        (
+            "the integration.yaml changes step without BASE_SHA",
+            ci.clone(),
+            integration.replacen(BASE_SHA_LINE, "", 1),
+            "integration.yaml: the changes step does not run the base branch's classifier",
+        ),
+        (
+            "integration deciding with the copy under review",
+            ci.clone(),
+            integration.replacen(
+                "git show \"${BASE_SHA}:scripts/ci-changes.sh\" >\"${classifier}\"",
+                "cat scripts/ci-changes.sh >\"${classifier}\"",
+                1,
+            ),
+            "integration.yaml: the changes step does not run the base branch's classifier",
+        ),
+        (
+            "two changes steps that differ",
+            ci.clone(),
+            integration.replacen(
+                "scripts/ci-changes.sh failed; every check runs",
+                "the classifier failed",
+                1,
+            ),
+            "the two changes steps run different scripts",
+        ),
     ];
-    for (name, ci, integration, script, expected) in cases {
+    for (name, ci, integration, expected) in cases {
         let problems = skip_wiring_problems(
             &parse(CI_WORKFLOW, &ci),
             &parse(INTEGRATION_WORKFLOW, &integration),
-            &script,
         );
         assert!(
             problems.iter().any(|problem| problem.contains(expected)),
