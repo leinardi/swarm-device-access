@@ -182,10 +182,11 @@ jobs:
 
   # The release-time clippy, test and integration jobs are replaced by this gate: CI (ci.yaml) and
   # the integration suite (integration.yaml) must have passed on this exact commit, on its push to
-  # master. Its ci-result needs the rust job (fmt, clippy, the tests, the docs, cargo-deny) and the
-  # image job, which on a push to master always builds the release binaries with this workflow's
-  # make target and the image's prebuilt target from them, and runs the full image suite on amd64
-  # and the reduced one on arm64 (docs/internal/release.md, "What CI proves").
+  # master. Its ci-result needs the rust job (fmt, clippy, the tests, the docs, cargo-deny's
+  # licences, bans and sources; the advisories are this workflow's audit job, since the push run
+  # skips CI's) and the image job, which on a push to master always builds the release binaries with
+  # this workflow's make target and the image's prebuilt target from them, and runs the full image
+  # suite on amd64 and the reduced one on arm64 (docs/internal/release.md, "What CI proves").
   ci-green:
     needs: guard
     # On a dispatch the dependabot job is skipped, and a skipped job anywhere up the chain skips
