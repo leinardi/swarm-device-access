@@ -20,10 +20,11 @@
 - **Container**: `deployments/docker/Dockerfile` (dhi.io bases by tag; targets `runtime`, the
   default, compiling its own binary, and `prebuilt`, COPYing `dist/swarm-device-access-linux-<arch>`,
   the one CI tests and the release ships); image name = `swarm-device-access`
-- **CI/release**: `ci.yaml` (`ci-result` needs `pre-commit-all`, `rust`, `image`,
-  `conventional-commits`), `integration.yaml`, `release.yaml` (`guard`, `ci-green`, `audit`,
-  `release`; build once, smoke + `trivy-gate`), `scheduled-scan.yaml`; shared steps from
-  gh-composite-actions; Trivy never pinned, exceptions in `.trivyignore.yaml`
+- **CI/release**: `ci.yaml` (`ci-result` needs `changes`, `pre-commit-all`, `rust`, `image`,
+  `audit`, `conventional-commits`; `changes` skips jobs by `.github/ci-changes.rules`),
+  `integration.yaml`, `release.yaml` (`guard`, `ci-green`, `audit`, `release`; build once, smoke +
+  `trivy-gate`), `scheduled-scan.yaml`; shared steps from gh-composite-actions; Trivy never pinned,
+  exceptions in `.trivyignore.yaml`
 - **Runtime**: must run with `privileged: true`, `cgroup: host`, `pid: host`, `userns_mode: host`;
   bind mounts: `/var/run/docker.sock`, `/sys → /host/sys`, `/dev`;
   `/run/dbus/system_bus_socket` optional (enables reload handling)

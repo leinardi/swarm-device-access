@@ -84,12 +84,14 @@ binary is the release asset byte for byte; `scripts/image-test.sh` tests that im
 
 The meta crate's tests (`meta/tests`, run by `make rust-test`) guard the tooling itself: the pins
 and Trivy never pinned, the Dockerfile's frontend and its five stages (two targets, `runtime` and
-`prebuilt`, on one tag-pinned `base`), the CI gates, the rust-common git pins (one `vX.Y.Z` tag,
-`version` its `<major>.<minor>`), flags that make a gate pass on nothing, and the Rust boundaries.
-Most run rust-common's `repo-meta` checks with this repository's parameters (a scratch repository
-runs git through `testenv_core::gitenv::isolate`); the boundaries are local. They need only git and
-bash, never skip, and carry a negative control each. The `lychee` hook checks the relative links and
-fragments in the Markdown.
+`prebuilt`, on one tag-pinned `base`), the CI gates and which jobs a change may skip (`ci_gates.rs`:
+the rules in `.github/ci-changes.rules` and the workflow wiring that applies them), the rust-common
+git pins (one `vX.Y.Z` tag, `version` its `<major>.<minor>`), flags that make a gate pass on
+nothing, and the Rust boundaries. Most run rust-common's `repo-meta` checks with this repository's
+parameters (a scratch repository runs git through `testenv_core::gitenv::isolate`); the boundaries
+are local. They need only git, make and cargo, never skip, and have a negative control each, here or
+beside the shared check in `repo-meta`. The `lychee` hook checks the relative links and fragments in
+the Markdown.
 
 ### Generated or vendored: never hand-edit
 
@@ -215,7 +217,7 @@ release tag (`tag`, with `version` the tag's `<major>.<minor>`) in the root `Car
 features. `make rust-pin-bump TAG=vX.Y.Z` moves the pin, and the line below, and checks that only
 rust-common moved in `Cargo.lock`.
 
-The current pin is `v4.0.0`. <!-- rust-pin-current -->
+The current pin is `v4.1.0`. <!-- rust-pin-current -->
 
 - **Shared code lives in rust-common.** Never copy a shared crate's code back into this repository.
   A behaviour difference between projects is a parameter of the shared crate, never a fork here:
@@ -327,13 +329,14 @@ Shared by every `leinardi/*` repository.
   warm-up uses `<name>-${{ github.ref }}`, never a static group. The release uses the one
   `release` group and is never cancelled.
 - **Caches:** the default branch is the only writer, because every pull request can restore its
-  caches and the default branch cannot restore a pull request's. The pre-commit cache is saved
-  only by `pre-commit-warmup.yaml`; CI restores it with `actions/cache/restore` under the same key,
-  `pre-commit|<OS>|<resolved Python version>|<hash of .pre-commit-config.yaml>`. The Rust cache is
-  `Swatinem/rust-cache` with `shared-key: ci`, saved on `master` only (the `image` job under its
-  own `key: static`, `integration.yaml` under `key: integration`); the release writes its own,
-  `prefix-key: release`. No image build uses a layer cache: the prebuilt target is the base plus
-  one COPY.
+  caches and the default branch cannot restore a pull request's. The pre-commit cache is saved only
+  by `pre-commit-warmup.yaml`; CI restores it with `actions/cache/restore` under the same key,
+  `pre-commit|<OS>|<resolved Python version>|<hash of .pre-commit-config.yaml>`, so CI sets up the
+  warm-up's exact `python_version` (`ci_gates.rs`). The Rust cache is `Swatinem/rust-cache` with
+  `shared-key: ci`, saved on `master` only (the `image` job under `ci-static`, `integration.yaml`
+  under `ci-integration`; one writer each, and never a `key` beside `shared-key`, which the action
+  ignores); the release writes its own, `prefix-key: release`. No image build uses a layer cache:
+  the prebuilt target is the base plus one COPY.
 - **pre-commit** is pinned to the same version in CI, the warm-up and the
   `gha-pre-commit-reviewdog-actions` jobs.
 - **Release:** `release.yaml` is a `workflow_dispatch` with an optional `version` and a `dry_run`,
@@ -383,14 +386,15 @@ in the same commit, when a reused component changes or an upstream fix is taken.
 - **Deletion smell.** Removing a user-visible surface (flag, key, label, metric, documented
   behavior) and flipping its test to assert absence needs a line in `README.md` or `docs/**` that
   retires it; a commit message is not enough.
-- **Only `changes` decides a skip.** A CI job may be skipped only when `scripts/ci-changes.sh`
-  (`ci.yaml`'s `changes` job, `integration.yaml`'s `changes` step) finds that the checked-out merge
-  commit's paths cannot affect it; on a pull request the base branch's copy decides, never the copy
-  under review. It fails closed: an unknown path, a commit it cannot prove is the pull request's
-  merge, a classifier that is missing or fails, or a missing or malformed decision runs everything,
-  and `ci-result`'s inline step accepts a skip only on an explicit `false`. A push to `master` skips
-  only `audit`, whose advisories the release's own `audit` job and the weekly scan check. A path
-  joins the documentation list only when it cannot affect the checks the classifier skips.
+- **Only `changes` decides a skip.** A CI job may be skipped only when gh-composite-actions'
+  `ci-changes` (`ci.yaml`'s `changes` job, `integration.yaml`'s `changes` step) finds that the
+  checked-out merge commit's paths cannot affect it, by the base commit's
+  `.github/ci-changes.rules`, never the copy under review. It fails closed: a path no rule matches,
+  a commit it cannot prove is the pull request's merge, a change of the rules themselves, or a
+  missing or malformed decision runs everything, and `ci-result` (the action, with no checkout)
+  accepts a skip only on an explicit `false`. A push to `master` skips only `audit`, whose
+  advisories the release's own `audit` job and the weekly scan check. A path gets a `none` rule only
+  when it cannot affect the checks the rules skip, and every new top-level file needs a rule.
 - **Suppressions show their work.** A new `#[expect(...)]`, `# shellcheck disable=` or
   `# droast ignore=` explains why the fix does not apply here, not which rule fired; `#[expect]`
   carries it in `reason = "..."` and droast in `reason="..."`.
@@ -410,7 +414,8 @@ Run before considering an edit done. `make check` applies to every row.
 | `.trivyignore.yaml` | every entry scoped to paths or purls, with a statement and an `expired_at`; scan the prebuilt image with the latest Trivy as `trivy-gate` runs it (`--ignore-unfixed --severity HIGH,CRITICAL --ignorefile .trivyignore.yaml`) |
 | `scripts/check-license-headers.sh` | `pre-commit run check-license-headers --all-files` |
 | `meta/**` | `make verify` |
-| `.github/workflows/**`, `.github/dependabot.yml` | `pre-commit run actionlint --all-files`, `cargo test --locked -p meta` (Rust release, zig, rust-std and ShellCheck pins, Trivy never pinned, vacuous flags, required gates and skipped hooks); reason through each trigger the workflow has (pull request, fork pull request, push, dispatch, schedule); for `release.yaml`, keep `docs/internal/release.md` in step and dispatch a dry run once CI passed on the commit; for `ci.yaml`'s `image` job, keep `docs/internal/release.md#what-ci-proves` true |
+| `.github/workflows/**`, `.github/dependabot.yml` | `pre-commit run actionlint --all-files`, `cargo test --locked -p meta` (Rust release, zig, rust-std and ShellCheck pins, Trivy never pinned, vacuous flags, required gates, skipped hooks and jobs, cache keys, the Python release); reason through each trigger the workflow has (pull request, fork pull request, push, dispatch, schedule); for `release.yaml`, keep `docs/internal/release.md` in step and dispatch a dry run once CI passed on the commit; for `ci.yaml`'s `image` job, keep `docs/internal/release.md#what-ci-proves` true |
+| `.github/ci-changes.rules` | `cargo test --locked -p meta --test ci_gates`; keep the skip rule above and `docs/internal/release.md#required-checks` true |
 | `.pre-commit-config.yaml`, `Makefile`, `.mk/**` | `make check`, `cargo test --locked -p meta`, `make help` |
 | `scripts/hooks/rustfmt-on-edit.sh` | shellcheck (in `make check`); no test package: run it once by editing a `.rs` file in Claude Code |
 | `README.md`, `docs/**/*.md`, other Markdown | the `lychee` hook (`--offline --include-fragments`); prose wraps at 100 columns (markdownlint in `make check`) |

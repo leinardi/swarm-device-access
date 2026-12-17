@@ -37,7 +37,7 @@ make test-integration SDA_IT_ENFORCE=1 SDA_IT_REQUIRE_RELOAD=1
 ```
 
 The GitHub integration workflow runs the guarded suite on every push to `master` and on every
-pull request from this repository, with both variables set:
+pull request from this repository that changes more than documentation, with both variables set:
 
 - `SDA_IT_ENFORCE=1` is the guard. With it set, a missing prerequisite fails the run instead of
   skipping it, and the workflow also fails the job if any test reports `SKIP`, so a green run
