@@ -259,7 +259,10 @@ if ((level >= 3)); then
 		docker logs "${daemon}" >&2 || true
 		die "/readyz did not answer HTTP 200 within 60 s (last: ${ready:-none})"
 	}
-	line="$(docker logs "${daemon}" 2>&1 | grep -m1 -F 'swarm-device-access starting')" ||
+	# Read the logs whole before matching, as the dry-run check above does: grep -m1 on the pipe
+	# exits at the first match, and a docker logs still writing then fails the pipeline.
+	logs="$(docker logs "${daemon}" 2>&1)"
+	line="$(grep -m1 -F 'swarm-device-access starting' <<<"${logs}")" ||
 		die "the daemon logged no startup line"
 	check_stamps "${line}"
 	pass "/readyz: HTTP 200"

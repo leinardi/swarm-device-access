@@ -134,7 +134,9 @@ repos:
       # Dependency-change check, and nothing more: it fires when the dependency graph changes,
       # needs the network for the advisory database, and catches a bad upgrade at the moment it is
       # made. It does not catch an advisory published against a crate nobody touched since: the
-      # rust CI job runs the same check on every pull request.
+      # release's audit job and the weekly scheduled scan run the same check on every crate. CI's
+      # audit job runs it on a pull request that changes these files; its rust job runs the offline
+      # checks (licences, bans, sources) on every one.
       - id: cargo-deny
         name: cargo deny
         entry: cargo deny --workspace check

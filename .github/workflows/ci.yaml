@@ -1,7 +1,9 @@
 name: CI
 
 # The authoritative checks run on every pull request and every push to master; the reviewdog jobs
-# only annotate pull requests. ci-result is the one check the branch ruleset requires, and the one the
+# only annotate pull requests. A pull request that changes documentation alone skips rust and image,
+# and one that changes no dependency input skips audit (the changes job decides); a push skips only
+# audit, whose advisories the release and the weekly scan check. ci-result is the one check the branch ruleset requires, and the one the
 # release gates on (require-ci-green), on the push of the exact commit it releases.
 on:
   pull_request:
@@ -24,8 +26,8 @@ permissions:
 
 jobs:
   # The authoritative lint gate: every pre-commit hook over every file, with the versions pinned in
-  # .pre-commit-config.yaml. Two hooks are skipped because the rust job below runs the same thing:
-  # cargo-test and cargo-deny.
+  # .pre-commit-config.yaml. Two hooks are skipped because a job below runs the same thing:
+  # cargo-test (the rust job) and cargo-deny (the audit job, on the same dependency files).
   pre-commit-all:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -253,12 +255,67 @@ jobs:
           from-ref: ${{ github.event.pull_request.base.sha }}
           to-ref: ${{ github.event.pull_request.head.sha }}
 
+  # Which jobs this run may skip, decided once by scripts/ci-changes.sh on the commit the run
+  # checked out: on a pull request, the merge commit GitHub built (its first parent is the base,
+  # hence fetch-depth: 2), never the pull request as it is now, so a re-run decides the same. code is
+  # false only when every changed path is documentation no gate reads; deps is true when a path is an
+  # input of make rust-deny or one it does not know. The script fails closed (when it cannot prove what a pull request
+  # changed, both are true; off pull requests code is true and deps false), and it is the only writer
+  # of these outputs: rust, image and audit skip only on an explicit 'false', and ci-result accepts
+  # their skip only then.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
+      deps: ${{ steps.changes.outputs.deps }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Decide which jobs the changed paths can affect
+        id: changes
+        # On a pull request the base branch's classifier decides, never the copy under review: a pull
+        # request that edits scripts/ci-changes.sh is judged by the rules it would replace (and, a .sh
+        # being a gate input, runs everything). When the base has no classifier, or its commit was not
+        # fetched, or when it fails, nothing is written: the empty outputs run every job and the
+        # integration suite, and the step itself succeeds, so a classifier fault never stops a check.
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          classifier=scripts/ci-changes.sh
+          if [[ ${GITHUB_EVENT_NAME} == pull_request ]]; then
+            classifier="${RUNNER_TEMP}/ci-changes.sh"
+            if ! git show "${BASE_SHA}:scripts/ci-changes.sh" >"${classifier}" 2>/dev/null; then
+              echo "::warning::The base branch has no scripts/ci-changes.sh to decide with; every check runs"
+              exit 0
+            fi
+          fi
+          # The decision reaches GITHUB_OUTPUT only from a classifier that succeeded.
+          decision="${RUNNER_TEMP}/ci-changes.out"
+          : >"${decision}"
+          if bash "${classifier}" "${GITHUB_EVENT_NAME}" "${decision}" "${PR_HEAD_SHA}"; then
+            cat "${decision}" >>"${GITHUB_OUTPUT}"
+          else
+            echo "::warning::scripts/ci-changes.sh failed; every check runs"
+          fi
+
   # The Rust workspace: the same workspace-wide commands as make verify-rust and the pre-commit hooks,
-  # plus cargo-deny (advisories, licences, bans and sources; the advisory database needs the
-  # network), at the release the release's audit runs. The toolchain matches rust-toolchain.toml.
+  # plus cargo-deny's licences, bans and sources, offline (the advisories are the audit job's), at the
+  # release the release's audit runs. The toolchain matches rust-toolchain.toml.
   # The tests include the meta crate's. The cache is saved only on master, the one ref whose caches
-  # every pull request can restore, under shared-key ci, which pre-commit-all restores too.
+  # every pull request can restore, under shared-key ci, which pre-commit-all restores too. Skipped
+  # only on a pull request whose changes job found documentation alone; never on a push, and not
+  # when the changes job itself failed (!cancelled(): ci-result still fails on that).
   rust:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.code != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -308,12 +365,42 @@ jobs:
         uses: leinardi/gh-composite-actions/setup-cargo-deny@addc113a34e0a96ca2e08218380fdecad2fdd230 # v1.4.2
 
       # The root is a package as well as the workspace, so rust.mk passes --workspace: without it
-      # cargo-deny would check the daemon's graph only, not the meta and testenv crates.
-      - name: Check dependencies with cargo-deny
+      # cargo-deny would check the daemon's graph only, not the meta and testenv crates. Offline
+      # (--frozen) on the dependencies fetched above, and without the advisories, so this job never
+      # fails on an advisory published against a crate the change did not touch.
+      - name: Check dependency licences, bans and sources with cargo-deny
+        run: make rust-deny-offline
+
+  # Every cargo-deny check, the RustSec advisories included (network), on a pull request that
+  # changes an input of make rust-deny (scripts/ci-changes.sh's deps: the manifests, the lockfile,
+  # deny.toml, the make files, the toolchain or this workflow), Dependabot's cargo updates among
+  # them. Skipped on every other run: the release's own audit job and the weekly scheduled scan check
+  # the advisories of untouched dependencies.
+  audit:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.deps != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # cargo-deny reads the graph through cargo metadata, with the pinned toolchain.
+      - name: Set up Rust
+        run: rustup toolchain install --no-self-update
+
+      - name: Set up cargo-deny
+        uses: leinardi/gh-composite-actions/setup-cargo-deny@addc113a34e0a96ca2e08218380fdecad2fdd230 # v1.4.2
+
+      - name: Check the Rust dependencies with cargo-deny
         run: make rust-deny
 
-  # The release's packaging path, on every pull request and every push to master: the static release
-  # binaries built with the release's own make target (rust-release-binaries: cargo-zigbuild with
+  # The release's packaging path, on every push to master and every pull request that changes more
+  # than documentation: the static release binaries built with the release's own make target
+  # (rust-release-binaries: cargo-zigbuild with
   # the pinned zig, the version stamps, the checkout, the cargo home and rust-src remapped), checked
   # static and free of any runner path, then the image's prebuilt target, which COPYs those
   # binaries, for both shipped platforms. linux/amd64 runs the full image suite natively; linux/arm64
@@ -324,12 +411,15 @@ jobs:
   # the same script (docs/internal/release.md, "What CI proves").
   #
   # Never skipped on a push or a dispatch: release.yaml gates on ci-result of the exact commit it
-  # releases, and only this job on that commit proves its packaging. The prebuilt target never
+  # releases, and only this job on that commit proves its packaging. A pull request whose changes
+  # job found documentation alone skips it, as it skips rust. The prebuilt target never
   # touches dhi.io/rust, but its base, dhi.io/static, needs a dhi.io login. A pull request from a
   # fork gets no secret: there the job builds and checks the binaries, says in a notice that the
   # images are not tested, and the push to master after the merge runs it in full. Anywhere else a
   # missing secret fails the job.
   image:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.code != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -475,42 +565,75 @@ jobs:
 
   # The one check that stands for the rest, for the branch ruleset to require and for release.yaml
   # to gate on: GitHub counts a skipped required job as passing, so this job runs always and
-  # decides. On a pull request every needed job must succeed; on a push or a dispatch the
-  # pull-request-only conventional-commits job is skipped and the others must succeed. The reviewdog
-  # jobs only annotate pull requests and are not needed: pre-commit-all is the gate they annotate
-  # for. The integration workflow is a separate check.
+  # decides. Every needed job must succeed, with three exceptions: the pull-request-only
+  # conventional-commits job is skipped on a push or a dispatch, rust and image are skipped on a
+  # pull request whose changes job wrote exactly code=false, and audit on any run whose changes job
+  # wrote exactly deps=false. The decision is this step, inline as it was before the docs-only skip:
+  # no checkout and no script, so only this workflow decides, and the meta-tests run the step as
+  # written (meta/tests/ci_gates.rs). The reviewdog jobs only annotate pull requests and are not
+  # needed: pre-commit-all is the gate they annotate for. The integration workflow is a separate
+  # check.
   ci-result:
     if: always()
     needs:
+      - changes
       - pre-commit-all
       - conventional-commits
       - rust
       - image
+      - audit
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
     steps:
+      # Each needed job's result by name, and ALL every needed job's result: a needed job this step
+      # does not check fails it, as a missing result does. A new needed job gets its env line and its
+      # check line here and its entry in RESULT_ENV (meta/tests/ci_gates.rs); the wiring test fails
+      # until the four agree.
       - name: Check the needed jobs
         env:
-          NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
+          CODE: ${{ needs.changes.outputs.code }}
+          DEPS: ${{ needs.changes.outputs.deps }}
+          ALL: ${{ join(needs.*.result, ' ') }}
+          CHANGES: ${{ needs.changes.result }}
+          PRE_COMMIT_ALL: ${{ needs.pre-commit-all.result }}
+          CONVENTIONAL_COMMITS: ${{ needs.conventional-commits.result }}
+          RUST: ${{ needs.rust.result }}
+          IMAGE: ${{ needs.image.result }}
+          AUDIT: ${{ needs.audit.result }}
         run: |
           set -euo pipefail
-          failed="$(jq -r --arg event "${EVENT}" '
-            to_entries[]
-            | select(.value.result != "success")
-            | select(
-                (
-                  $event != "pull_request"
-                  and .key == "conventional-commits"
-                  and .value.result == "skipped"
-                ) | not
-              )
-            | "\(.key): \(.value.result)"
-          ' <<<"${NEEDS}")"
-          if [[ -n "${failed}" ]]; then
+          failed=()
+          checked=0
+          # check <job> <result> <whether a skip is allowed>: anything but success, or an allowed
+          # skip, fails.
+          check() {
+            checked=$((checked + 1))
+            if [[ $2 == success || ($2 == skipped && $3 == true) ]]; then
+              return 0
+            fi
+            failed+=("$1: ${2:-no result}")
+          }
+          off_pr=false
+          if [[ ${EVENT:-} != pull_request ]]; then off_pr=true; fi
+          docs_only=false
+          if [[ ${EVENT:-} == pull_request && ${CODE:-} == false ]]; then docs_only=true; fi
+          no_deps=false
+          if [[ ${DEPS:-} == false ]]; then no_deps=true; fi
+          check changes "${CHANGES:-}" false
+          check pre-commit-all "${PRE_COMMIT_ALL:-}" false
+          check conventional-commits "${CONVENTIONAL_COMMITS:-}" "${off_pr}"
+          check rust "${RUST:-}" "${docs_only}"
+          check image "${IMAGE:-}" "${docs_only}"
+          check audit "${AUDIT:-}" "${no_deps}"
+          read -r -a all <<<"${ALL:-}"
+          if [[ ${#all[@]} -ne ${checked} ]]; then
+            failed+=("ci-result needs ${#all[@]} jobs but checks ${checked}")
+          fi
+          if [[ ${#failed[@]} -gt 0 ]]; then
             echo "::error::Needed jobs did not succeed:"
-            echo "${failed}"
+            printf '%s\n' "${failed[@]}"
             exit 1
           fi
           echo "Every needed job succeeded."

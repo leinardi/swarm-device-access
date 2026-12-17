@@ -1,7 +1,8 @@
 name: Integration tests
 
 # On every pull request and every push to master: release.yaml gates on this job having passed on
-# the push of the exact commit it releases (require-ci-green), as it does on ci.yaml's ci-result.
+# the push of the exact commit it releases (require-ci-green), as it does on ci.yaml's ci-result. A
+# pull request that changes documentation alone runs the job without the suite (see the job).
 on:
   pull_request:
   push:
@@ -30,6 +31,11 @@ jobs:
   # suite is not run: the job says so with a warning, and the push to master that merges it runs
   # the suite in full. The gate is where the pull request comes from, never whether the secret is
   # set: a same-repo pull request or a push without DHI_TOKEN is a misconfiguration and fails.
+  #
+  # A same-repository pull request that changes documentation alone does not run the suite either:
+  # scripts/ci-changes.sh, the script ci.yaml's changes job runs, decides on the same merge commit,
+  # and the job reports a notice and passes. The skip is inside the job, never on it, so the job
+  # always reports under its name; a push to master always runs the suite.
   integration:
     name: "${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'integration (fork: not run)' || 'integration' }}"
     runs-on: ubuntu-latest
@@ -48,16 +54,50 @@ jobs:
         if: env.FROM_FORK != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The merge commit and its parents: ci-changes.sh diffs it against the base.
+          fetch-depth: 2
           persist-credentials: false
 
-      - name: Set up Rust
+      # Every step after this one runs unless it says code=false on a pull request; a missing or
+      # malformed output runs the suite.
+      - name: Decide whether the changed paths can affect the suite
+        id: changes
         if: env.FROM_FORK != 'true'
+        # On a pull request the base branch's classifier decides, never the copy under review: a pull
+        # request that edits scripts/ci-changes.sh is judged by the rules it would replace (and, a .sh
+        # being a gate input, runs everything). When the base has no classifier, or its commit was not
+        # fetched, or when it fails, nothing is written: the empty outputs run every job and the
+        # integration suite, and the step itself succeeds, so a classifier fault never stops a check.
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          classifier=scripts/ci-changes.sh
+          if [[ ${GITHUB_EVENT_NAME} == pull_request ]]; then
+            classifier="${RUNNER_TEMP}/ci-changes.sh"
+            if ! git show "${BASE_SHA}:scripts/ci-changes.sh" >"${classifier}" 2>/dev/null; then
+              echo "::warning::The base branch has no scripts/ci-changes.sh to decide with; every check runs"
+              exit 0
+            fi
+          fi
+          # The decision reaches GITHUB_OUTPUT only from a classifier that succeeded.
+          decision="${RUNNER_TEMP}/ci-changes.out"
+          : >"${decision}"
+          if bash "${classifier}" "${GITHUB_EVENT_NAME}" "${decision}" "${PR_HEAD_SHA}"; then
+            cat "${decision}" >>"${GITHUB_OUTPUT}"
+          else
+            echo "::warning::scripts/ci-changes.sh failed; every check runs"
+          fi
+
+      - name: Set up Rust
+        if: env.FROM_FORK != 'true' && (github.event_name != 'pull_request' || steps.changes.outputs.code != 'false')
         run: rustup toolchain install --no-self-update
 
       # Its own key: the integration feature builds other units than CI's rust job. Saved only on
       # master, the one ref whose caches every pull request can restore.
       - name: Cache the Rust build
-        if: env.FROM_FORK != 'true'
+        if: env.FROM_FORK != 'true' && (github.event_name != 'pull_request' || steps.changes.outputs.code != 'false')
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: ci
@@ -65,7 +105,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Require the dhi.io token
-        if: env.FROM_FORK != 'true'
+        if: env.FROM_FORK != 'true' && (github.event_name != 'pull_request' || steps.changes.outputs.code != 'false')
         env:
           DHI_TOKEN: ${{ secrets.DHI_TOKEN }}
         run: |
@@ -75,7 +115,7 @@ jobs:
           fi
 
       - name: Log in to Docker Hardened Images (dhi.io)
-        if: env.FROM_FORK != 'true'
+        if: env.FROM_FORK != 'true' && (github.event_name != 'pull_request' || steps.changes.outputs.code != 'false')
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: dhi.io
@@ -86,7 +126,7 @@ jobs:
       # and the SKIP check makes sure a green run really exercised BPF and the
       # cross-language upgrade and rollback test.
       - name: Run the integration tests
-        if: env.FROM_FORK != 'true'
+        if: env.FROM_FORK != 'true' && (github.event_name != 'pull_request' || steps.changes.outputs.code != 'false')
         env:
           SDA_IT_ENFORCE: "1"
           SDA_IT_REQUIRE_RELOAD: "1"
@@ -97,6 +137,11 @@ jobs:
             echo "::error::integration tests were skipped; SDA_IT_ENFORCE=1 requires every test to run"
             exit 1
           fi
+
+      - name: Report that a docs-only pull request does not run the suite
+        if: env.FROM_FORK != 'true' && github.event_name == 'pull_request' && steps.changes.outputs.code == 'false'
+        run: |
+          echo "::notice::The integration suite was not run: this pull request changes documentation alone (scripts/ci-changes.sh). It runs on the push to master that merges it."
 
       - name: Report that a fork pull request does not run the suite
         if: env.FROM_FORK == 'true'

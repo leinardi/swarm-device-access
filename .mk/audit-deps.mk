@@ -24,8 +24,10 @@ MK_LOCAL_AUDIT_DEPS_INCLUDED := 1
 # advisory database, with cargo-deny as configured in deny.toml. It is not reachability-aware: any
 # advisory against a crate in the graph counts, which is why every ignore in deny.toml carries a
 # reason. It needs the network for the database, so it runs when Cargo.toml, Cargo.lock or
-# deny.toml change (the cargo-deny hook, with every check), on every pull request (CI's rust job)
-# and every release (the release workflow's audit job), and deliberately here. --workspace: the
+# deny.toml change (the cargo-deny hook, and CI's audit job on a pull request that changes a
+# dependency input, both with every check), on every release (the release workflow's audit job),
+# every week (the scheduled scan) and deliberately here; CI's rust job runs only the offline checks
+# (make rust-deny-offline). --workspace: the
 # root is a package as well as the workspace, and cargo-deny would otherwise check its graph alone.
 # CARGO and RUST_DENY_ARGS (--workspace) come from make-common's rust.mk; rust-deny there runs
 # every cargo-deny check, this only the advisories.

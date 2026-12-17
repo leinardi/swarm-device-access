@@ -253,6 +253,12 @@ Facts the evidence has to be read against:
   privileges for the integration suite, no network for cargo-deny) is unverified, not passed.
 - A change to `release.yaml` or `ci.yaml`'s `image` job must leave `docs/internal/release.md` ("What
   CI proves") still true.
+- A CI skip decided anywhere but `scripts/ci-changes.sh`, a classifier run from the pull request's
+  own copy rather than its base's, a skip `ci-result` accepts without the explicit `code=false` (or
+  `deps=false` for `audit`), a `ci-result` decision moved out of its inline step, a dependency input
+  missing from that script's `deps` list, or a path added to that script's documentation list that
+  can affect a check the classifier skips (`rust`, `image`, `audit` or the integration suite) is a
+  finding (AGENTS.md, "Only `changes` decides a skip").
 
 ## Report
 
