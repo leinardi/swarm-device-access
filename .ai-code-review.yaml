@@ -6,9 +6,43 @@
 # gh-leinardi-iac requires the check this reports, so switching it off here blocks every merge.
 approve: true
 
+# Together at most 64,000 bytes for one pull request, and the first ones win. A change that all four
+# apply to (deployments/**) uses most of it: count again when one grows.
 guidance:
   - .agents/skills/adversarial-review/SKILL.md
   - AGENTS.md
+  - file: .agents/skills/trust-boundary/SKILL.md
+    paths:
+      - deployments/**
+      - examples/**
+      - src/cli.rs
+      - src/cli/**
+      - src/config/**
+      - src/launcher/**
+      - src/policy/**
+      - src/processor/**
+      - src/run.rs
+      - src/server.rs
+      - src/server/**
+  - file: .agents/skills/adversarial-review/references/release-and-image.md
+    paths:
+      - .dockerignore
+      - .github/ci-changes.rules
+      - .github/dependabot.yml
+      - .github/workflows/**
+      - .mk/**
+      - .pre-commit-config.yaml
+      - .trivyignore.yaml
+      - Makefile
+      - deployments/**
+      - docs/internal/release.md
+      - droast.toml
+      - meta/tests/ci_gates.rs
+      - meta/tests/dockerfiles.rs
+      - meta/tests/release.rs
+      - meta/tests/toolchain.rs
+      - rust-toolchain.toml
+      - scripts/**
 
 instructions:
   - text: |
@@ -28,21 +62,6 @@ instructions:
       - .mk/rust.mk
       - .mk/zensical.mk
       - scripts/bootstrap-mk-common.sh
-  # The second skill is too large to be guidance as well: together with the others it passes the limit.
-  - text: |
-      Read .agents/skills/trust-boundary/SKILL.md before judging these files, and apply its checklist.
-    paths:
-      - deployments/**
-      - examples/**
-      - src/cli.rs
-      - src/cli/**
-      - src/config/**
-      - src/launcher/**
-      - src/policy/**
-      - src/processor/**
-      - src/run.rs
-      - src/server.rs
-      - src/server/**
 
 # Not written here: captured from the 1.x Go code and a live Docker daemon, written by a tool or
 # vendored. Lock files are left out by default, and in Dependabot's updates they are reviewed by
