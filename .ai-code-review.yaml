@@ -1,0 +1,85 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/leinardi/ai-code-review/v1/schema/settings.schema.json
+#
+# How https://github.com/leinardi/ai-code-review reviews the pull requests here. Only the version on
+# master counts. AGENTS.md ("Pull request reviews") says how to work with it.
+
+# gh-leinardi-iac requires the check this reports, so switching it off here blocks every merge.
+approve: true
+
+guidance:
+  - .agents/skills/adversarial-review/SKILL.md
+  - AGENTS.md
+
+instructions:
+  - text: |
+      The user-level skills that the review rules name are not available here: judge by the rules in
+      this repository. CI runs the gates, so do not report missing evidence that they were run.
+  - text: |
+      These files are copies from make-common, where a change to them is made and reviewed. Report
+      only an edit that does not come from there, or what would break this repository.
+    paths:
+      - .mk/.mk-common-version
+      - .mk/docker.mk
+      - .mk/help.mk
+      - .mk/image.mk
+      - .mk/password.mk
+      - .mk/pre-commit.mk
+      - .mk/rust-release.mk
+      - .mk/rust.mk
+      - .mk/zensical.mk
+      - scripts/bootstrap-mk-common.sh
+  # The second skill is too large to be guidance as well: together with the others it passes the limit.
+  - text: |
+      Read .agents/skills/trust-boundary/SKILL.md before judging these files, and apply its checklist.
+    paths:
+      - deployments/**
+      - examples/**
+      - src/cli.rs
+      - src/cli/**
+      - src/config/**
+      - src/launcher/**
+      - src/policy/**
+      - src/processor/**
+      - src/run.rs
+      - src/server.rs
+      - src/server/**
+
+# Not written here: captured from the 1.x Go code and a live Docker daemon, written by a tool or
+# vendored. Lock files are left out by default, and in Dependabot's updates they are reviewed by
+# their release notes. The captures that were edited by hand since, and the small goldens whose
+# values are the specification, are reviewed.
+exclude:
+  - docs/internal/restructure/review-receipts.json
+  - docs/stylesheets/home.css
+  - overrides/home.html
+  - testenv/testdata/go_dash_help.*
+  - tests/testdata/devfilter/*.orig
+  - tests/testdata/devfilter/*.reloaded
+  - tests/testdata/devfilter/*.wrapped
+  - tests/testdata/devfilter/asm.tsv
+  - tests/testdata/devfilter/golden.json
+  - tests/testdata/docker/daemon.jsonl
+  - tests/testdata/parity/go-requests.txt
+
+skip:
+  titles: [WIP]
+
+# Dependabot opens the dependency updates, and the weekly scan (scheduled-scan.yaml) opens the
+# refresh of .trivyignore.yaml as the App trivyignore.
+allowed-bots: ["dependabot[bot]", "trivyignore[bot]"]
+
+related:
+  - repos:
+      - leinardi/gh-composite-actions
+      - leinardi/gh-reusable-workflows
+      - leinardi/gha-pre-commit-reviewdog-actions
+      - leinardi/make-common
+    why: >-
+      The actions and workflows that CI, the release and the scans call, pinned by SHA, and the make
+      fragments and hooks. Look there when a pin moves, or for the inputs of a call.
+    clone: on-demand
+  - repo: leinardi/rust-common
+    why: >-
+      The shared crates (AGENTS.md, "Shared crates"): the Docker client, the service kit, the logging
+      setup, the test harness and the meta-tests' checks. Look there when a call or the tag changes.
+    clone: on-demand

@@ -88,6 +88,9 @@ gh-composite-actions' `setup-shellcheck`).
   propagation_.
 - All CI checks must pass before merge.
 
+An automatic reviewer comments on pull requests. On one from a fork, a maintainer starts it. If one
+of its findings is wrong, say why in its conversation.
+
 ## `src/cgroup/` — NVIDIA-derived code
 
 `src/cgroup/{api,ebpf,v1,v2}.rs` port NVIDIA's files and carry a

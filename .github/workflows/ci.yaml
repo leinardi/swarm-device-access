@@ -4,8 +4,8 @@ name: CI
 # only annotate pull requests. A pull request that changes documentation alone skips rust and image,
 # and one that changes no dependency input skips audit, as the changes job decides
 # (.github/ci-changes.rules); a push or a dispatch skips only audit, whose advisories the release
-# and the weekly scan check. ci-result is the one check the branch ruleset requires, and the one the
-# release gates on (require-ci-green), on the push of the exact commit it releases.
+# and the weekly scan check. ci-result is the one check of CI that the branch ruleset requires, and the one
+# the release gates on (require-ci-green), on the push of the exact commit it releases.
 on:
   pull_request:
   push:
