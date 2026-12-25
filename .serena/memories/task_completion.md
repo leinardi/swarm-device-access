@@ -17,6 +17,6 @@ Also, by what changed (full table: AGENTS.md, Validation matrix):
 - a new top-level file: a rule in `.github/ci-changes.rules` (`cargo test --locked -p meta`).
 - `.github/**`: `cargo test --locked -p meta`, `pre-commit run actionlint --all-files`; keep
   `docs/internal/release.md` true.
-- Markdown: `pre-commit run lychee --all-files`; prose wraps at 100 columns.
+- Markdown: `pre-commit run markdownlint-cli2 --all-files`; prose wraps at 100 columns.
 
 Or run `make check` to run pre-commit on all files (slower but thorough).
