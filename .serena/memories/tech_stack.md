@@ -22,7 +22,8 @@
   the one CI tests and the release ships); image name = `swarm-device-access`
 - **CI/release**: `ci.yaml` (`ci-result` needs `changes`, `pre-commit-all`, `rust`, `image`,
   `audit`, `conventional-commits`; `changes` skips jobs by `.github/ci-changes.rules`),
-  `integration.yaml`, `release.yaml` (`guard`, `ci-green`, `audit`, `build`, `release`; the binaries
+  `ai-review.yaml` (the automatic review, settings in `.ai-code-review.yaml`), `integration.yaml`,
+  `release.yaml` (`guard`, `ci-green`, `audit`, `build`, `release`; the binaries
   compiled once in the read-only `build` job, the publishing `release` job builds none, smoke +
   `trivy-gate`), `scheduled-scan.yaml`; shared steps from gh-composite-actions; Trivy never pinned,
   exceptions in `.trivyignore.yaml`

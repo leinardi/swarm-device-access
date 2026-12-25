@@ -44,7 +44,7 @@ none       tools/docs/pyproject.toml
 none       tools/docs/uv.lock
 none       zensical.toml
 none       LICENSE
-none       .coderabbit.yaml
+none       .ai-code-review.yaml
 none       .serena/*
 
 # The tools' configuration. It changes rarely, so it runs the audit too.

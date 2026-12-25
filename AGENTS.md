@@ -317,8 +317,10 @@ Shared by every `leinardi/*` repository.
   `scheduled-scan.yaml` (weekly: `trivy-gate` on the published `:latest`, cargo-deny on
   `master`, and `trivyignore-refresh`'s pull request for the expiring Trivy exceptions),
   `pre-commit-warmup.yaml` and `docs.yaml` (the documentation site: a strict build on
-  pull requests, the Pages deploy from `master`). Shared steps come from
-  [gh-composite-actions](https://github.com/leinardi/gh-composite-actions), pinned by SHA.
+  pull requests, the Pages deploy from `master`) and `ai-review.yaml` (the automatic review,
+  [Pull request reviews](#pull-request-reviews)). Shared steps come from
+  [gh-composite-actions](https://github.com/leinardi/gh-composite-actions), pinned by SHA
+  (`ai-review.yaml` alone follows ai-code-review's `v1` tag).
   `.trivyignore.yaml` holds the scans' accepted findings.
 - **Jobs:** every job sets `timeout-minutes` (a composite action cannot time out its own steps).
   Every checkout that pushes nothing sets `persist-credentials: false`; the release's checkout
@@ -426,6 +428,30 @@ Run before considering an edit done. `make check` applies to every row.
 | `README.md`, `docs/**/*.md`, other Markdown | the `lychee` hook (`--offline --include-fragments`); prose wraps at 100 columns (markdownlint in `make check`) |
 | `docs/**` (published pages), `zensical.toml`, `overrides/**`, `tools/docs/**` | also `make docs-build` (strict); `docs/internal/` is never published (`exclude_docs`) |
 | `.agents/skills/**` | the Markdown row |
+
+## Pull request reviews
+
+[ai-code-review](https://github.com/leinardi/ai-code-review) reviews every pull request with Claude
+(`.github/workflows/ai-review.yaml`, settings in `.ai-code-review.yaml`; the versions on `master`
+count). The App `leinardi-ai-review-public` posts the results. It replaces CodeRabbit: do not comment
+`@coderabbitai` any more.
+
+- **It starts by itself** when a pull request is opened, marked ready or pushed to. Comment `/review`,
+  with nothing else in the comment, to get a review again or after a failed one. Every review uses the
+  maintainer's Claude plan, so push finished work, not every small step.
+- **One comment is the summary**, edited after each round: the result, the open findings and a prompt
+  with all of them. New findings on the diff also get inline comments. Older reviews are hidden.
+- **Check each finding against the code.** Fix it, or answer in its conversation why it does not hold:
+  the next round reads the answer. Conversations about fixed findings are resolved automatically.
+- **The required check `ai-code-review (master)`** is green when nothing blocks the merge, yellow
+  while there is no result, and red for blocking findings or a failed review; its text gives the
+  reason.
+- **Approvals:** the App approves the maintainer's pull requests when nothing blocks them. It never
+  approves those of bots, such as Dependabot, or from forks: they get the comment, the check and,
+  where something blocks, a request for changes, and the maintainer decides. A fork's pull request
+  needs a `/review` from the maintainer for each commit.
+- A push makes the approval outdated, and a pull request has to be up to date with `master`: update
+  it once, right before the merge.
 
 ## Commit messages
 

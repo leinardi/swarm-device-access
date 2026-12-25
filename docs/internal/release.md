@@ -547,12 +547,14 @@ no protection rules.
 ### Required checks
 
 A failing CI job does not block a merge on its own: the `master` ruleset ("Protect default branch")
-needs a required status check for that; it requires `ci-result`. The rulesets are managed as code in
+needs a required status check for that; it requires `ci-result`, the one required check of CI, and
+`ai-code-review (master)`, the automatic review's (`AGENTS.md`, "Pull request reviews"). The
+rulesets are managed as code in
 [`leinardi/gh-leinardi-iac`](https://github.com/leinardi/gh-leinardi-iac), in the
 `repo_swarm_device_access` module of `stacks/github-repos/repos.tf`, never by hand or with
 `gh api`: a change to them is a pull request there.
 
-The check to require is `ci-result`, set there as `default_branch_required_checks = ["ci-result"]`.
+The check of CI to require is `ci-result`, set there as `default_branch_required_checks = ["ci-result"]`.
 `ci-result` needs every other gate of `ci.yaml` (`changes`, `pre-commit-all`,
 `conventional-commits`, `rust`, `image` and `audit`) and fails unless each one succeeded, with three
 exceptions: `conventional-commits` may be skipped off pull requests, `rust` and `image` on a pull
