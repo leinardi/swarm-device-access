@@ -24,10 +24,10 @@ The stakes are specific to this daemon: it runs privileged, in the host cgroup a
 namespaces, and every rule it writes widens what a container can open on the host. A wrong answer
 here is not a failed request; it is a container reading a raw disk.
 
-Nothing here is enforced by a linter. The tests named under each item are what enforces it. Where
-an item notes a **known gap**, the test or check was missing when the item was written: verify it
-is still missing before relying on the note, close it the next time you touch that file, and do
-not widen it in the meantime.
+No linter enforces the items below. The tests named under each one do. Where an item notes a **known
+gap**, the test or check was missing when the item was written: verify it is still missing before
+relying on the note, close it the next time you touch that file, and do not widen it in the
+meantime.
 
 ## Invariants of the Rust code
 
@@ -41,14 +41,17 @@ reaches the kernel and the Engine directly, where the 1.x Go libraries hid it, s
   `pidfd_open`) goes through rustix; a hand-rolled syscall elsewhere is a way around the
   containment in §4.
 - **The daemon cannot write to Docker.** The daemon path takes only the read-only Docker trait
-  (`ping`, list, inspect, events: `GET` plus one `HEAD /_ping`), dialling only the configured
-  unix socket and reading no `DOCKER_*` variable. The write calls exist only in
-  `src/launcher/engine.rs`, which only `src/launcher/**` may name; `meta/tests/docker_boundary.rs`
-  and `meta/tests/launcher_boundary.rs` enforce both.
-- **No new capability, path or listener.** The launcher's daemon spec is pinned field by field,
-  and its create body byte for byte against the one the 1.x launcher sent (§6), and the daemon
-  opens no host path and no listener 1.x did not. `--debug-addr`/`debug-addr` with a non-empty
-  value is refused at startup and on reload (Q2): there is no pprof server to bound.
+  (`ping`, list, inspect, events: `GET` only, `/version` for the API version included), dialling
+  only the configured unix socket and reading no `DOCKER_*` variable. Its client is bollard behind
+  rust-common's `docker-client`, which only `src/docker` names. The write calls exist only in
+  `src/launcher/engine.rs`, which only `src/launcher/**` may name and which alone takes bollard's
+  client, through `Client::transport`; `meta/tests/docker_boundary.rs` and
+  `meta/tests/launcher_boundary.rs` enforce both.
+- **No new capability, path or listener.** The launcher's daemon spec is pinned field by field, and
+  the JSON it is built from byte for byte against the body the 1.x launcher sent (§6; bollard
+  encodes the same fields again for the wire, Q16), and the daemon opens no host path and no
+  listener 1.x did not. `--debug-addr`/`debug-addr` with a non-empty value is refused at startup and
+  on reload (Q2): there is no pprof server to bound.
 - **Byte-identical BPF wrapper encoding.** The owned wrapper must regenerate byte for byte, as
   1.x's did, or a program is not ours (§4's rules, `src/cgroup/owned.rs`). An encoding drift
   either treats a foreign program as owned or makes every wrapper 1.x attached a conflict after an
@@ -228,10 +231,10 @@ What goes into the image is pinned too. The BuildKit frontend is pinned by diges
 bases by literal tag, deliberately (dhi.io republishes its tags to ship security fixes, and the
 Dockerfile says so), with the rust tag on rust-toolchain.toml's exact release so the image builds
 with the toolchain CI tests, and every zig, cargo-zigbuild and rust-std download checked by the
-sha256 `.mk/rust-release.mk` records. Each release records the base digest it shipped, read from
-the build's provenance. `.dockerignore` keeps the agent tooling, docs and tests out
-of the build context. `meta/tests/dockerfiles.rs` and `meta/tests/toolchain.rs` pin all of it,
-with the seven required OCI labels of `droast.toml`.
+sha256 the Makefile records. Each release records the base digest it shipped, read from the build's
+provenance. `.dockerignore` keeps the agent tooling, docs and tests out of the build context.
+`meta/tests/dockerfiles.rs` and `meta/tests/toolchain.rs` pin all of it, with the seven required OCI
+labels of `droast.toml`.
 
 - [ ] No new capability, namespace flag or host bind mount beyond the documented set, in
   `daemon_spec`, the Dockerfile, `deployments/**`, `examples/**` or the docs — and if one is truly

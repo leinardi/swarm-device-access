@@ -179,10 +179,9 @@ only Docker writes (`engine.rs`). Stops go by container ID and share one 20 s sh
 **Glue (`src/docker/`, `src/systemd.rs`, `src/hotplug.rs`, `src/metrics/`, `src/server.rs`,
 `src/version.rs`, and the rust-common crates)**
 
-- `docker` — the daemon's read-only `DockerApi` (ping, list, inspect, events: `GET` plus one
-  `GET /_ping`) and its types on docker-client's bollard client, over the configured unix socket
-  only;
-  `Client::transport` hands that client to the launcher's engine alone.
+- `docker` — the daemon's read-only `DockerApi` (ping, list, inspect, events: `GET` only, with one
+  `GET /version` for the API version) and its types on docker-client's bollard client, over the
+  configured unix socket only; `Client::transport` hands that client to the launcher's engine alone.
 - logging (`src/logging.rs`) — `tracing` events (`info!`, `warn!`, ... with `key = value` fields,
   `error = %err` for an error) through rust-common's `tracing-setup`: tracing-subscriber's `text`
   lines or flat `json`, to stdout, without the target. The daemon's subscriber is reloadable
@@ -308,8 +307,6 @@ symlink.
 
 ## GitHub conventions
 
-Shared by every `leinardi/*` repository.
-
 - **Workflows:** `ci.yaml` (`changes`, `pre-commit-all`, `rust`, `image`, `audit`,
   `conventional-commits` and the `ci-result` aggregator; the reviewdog jobs on pull requests),
   `integration.yaml` (the testenv suite against a real Docker), `release.yaml` (`guard`, `ci-green`,
@@ -323,10 +320,12 @@ Shared by every `leinardi/*` repository.
   (`ai-review.yaml` alone follows ai-code-review's `v1` tag).
   `.trivyignore.yaml` holds the scans' accepted findings.
 - **Jobs:** every job sets `timeout-minutes` (a composite action cannot time out its own steps).
-  Every checkout that pushes nothing sets `persist-credentials: false`; the release's checkout
-  sets it too, and its tag push passes the token to that one `git push`. Every job that holds a
-  write permission or `id-token` runs in the `release` environment, except the Pages deploy
-  (`docs.yaml`), which runs in `github-pages`, held to `master` the same way.
+  Every checkout that pushes nothing sets `persist-credentials: false`; the release's checkout sets
+  it too, and its tag push passes the token to that one `git push`. The job that publishes a release
+  runs in the `release` environment and the Pages deploy (`docs.yaml`) in `github-pages`, both held
+  to `master`. The other write permissions are narrow and need none: `pull-requests` for the
+  reviewdog jobs, `actions` for the warm-up's cache prune, `contents` and `pull-requests` for
+  `ai-review.yaml`'s `resolve` job.
 - **Concurrency:** CI (and `integration.yaml`) groups a pull request's runs by
   `${{ github.workflow }} @ <head label>` and cancels the older one; every other run (a push to
   the default branch, a dispatch) gets its own group, `${{ github.run_id }}`, because GitHub keeps
@@ -343,8 +342,9 @@ Shared by every `leinardi/*` repository.
   ignores); the release's `build` job writes its own, `prefix-key: release`, and the `release` job
   restores no cache. No image build uses a layer cache: the prebuilt target is the base plus one
   COPY.
-- **pre-commit** is pinned to the same version in CI, the warm-up and the
-  `gha-pre-commit-reviewdog-actions` jobs.
+- **pre-commit** is the same version in CI, the warm-up and the `gha-pre-commit-reviewdog-actions`
+  jobs, which take it from the defaults of the reusable workflow and the actions: a bump of either
+  pin moves CI's too, and no test compares them.
 - **Release:** `release.yaml` is a `workflow_dispatch` with an optional `version` and a `dry_run`,
   built from gh-composite-actions (`release-version`, `require-ci-green`, `require-job-success`,
   `release-mode`, `toolchain-record`, `toolchain-recover`, `check-pinned-bases`, `trivy-gate`,
@@ -381,11 +381,13 @@ the reuse ledger, with the crates, the design decisions and the provenance of ev
 reused from swarm-scheduler-exporter or swarm-rootless-docker. Check the ledger, and update its row
 in the same commit, when a reused component changes or an upstream fix is taken.
 
-## Quality rules not enforced by tooling
+## Quality rules
+
+No tool enforces these in full: a gate named in one covers only what the rule says it does.
 
 - **Reuse before writing.** Check the workspace, the rust-common crates and the reuse ledger in
   [`docs/internal/rust-port.md`](docs/internal/rust-port.md) for an existing helper or component
-  (the `LogHandle`, `processor::rules::is_mount_source`, the injected `Clock`, the backoff
+  (`logging`, `processor::rules::is_mount_source`, the injected `Clock`, the backoff
   constants, the `Recorder` and its no-op form, `lexpath`, `text`, `test_support`) before adding
   one. A helper every project would want goes to rust-common, not here.
 - **Fail closed.** An empty, unknown or malformed mode, config value or label denies or skips — it

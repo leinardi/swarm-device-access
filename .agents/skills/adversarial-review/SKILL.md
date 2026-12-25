@@ -116,14 +116,24 @@ These are the ways this codebase breaks that generic reviewers miss. Read
   provenance comment, or a golden derived from reasoning instead of a 1.x capture, is a finding.
 - **No `unsafe` outside the bpf syscall module.** The workspace denies `unsafe_code`; only
   `src/cgroup/bpf_sys.rs` lifts it, with a file-level `#![expect(unsafe_code, reason = ...)]`,
-  and nothing else enforces that. A second module with `unsafe`, `libc` outside `bpf_sys.rs` or an
+  and no test notices a second module that lifts it too (`meta/tests/libc_boundary.rs` covers
+  `libc` alone). A second module with `unsafe`, `libc` outside `bpf_sys.rs` or an
   `unsafe` block without a `// SAFETY:` comment is a finding.
 - **No write Docker call outside the launcher.** The daemon path (processor, coordinator, event
-  loop, observability) takes only the read-only Docker trait, whose client sends `GET` plus the
-  one `HEAD /_ping` through one request builder. Create, start, attach, wait, stop and remove live
-  only in `src/launcher/engine.rs`, and only `src/launcher/**` may name it. A write verb reachable
-  from the daemon, a second request builder, or bollard outside `testenv` is a **critical**
-  finding.
+  loop, observability) takes only the read-only `DockerApi` (`src/docker/api.rs`: `ping`,
+  `container_list`, `container_inspect`, `events`), whose client sends `GET` only: `/_ping`,
+  `/containers/json`, `/containers/{id}/json`, `/events`, and `/version` once to settle the API
+  version. It is bollard behind rust-common's `docker-client`, on purpose, on the configured unix
+  socket only (no `tcp` or `tls` feature, no `DOCKER_*` variable). Under `src/`, only `src/docker`
+  names `docker_client`, and only it and the launcher's engine name bollard, which no manifest
+  declares (`testenv` takes it as `testenv_core::bollard`). Create, start, attach, wait, stop and
+  remove live only in `src/launcher/engine.rs`, which gets bollard's client through the
+  crate-private `Client::transport`; outside `src/launcher/**` only the CLI entry modules
+  (`src/main.rs`, `src/run.rs`, `src/cli.rs`, `src/cli/**`) may name the launcher, and none may name
+  its engine. `meta/tests/docker_boundary.rs` and `meta/tests/launcher_boundary.rs` enforce this,
+  but by pattern on the source text: look for what a pattern misses, and for a change that loosens a
+  pattern or an allowlist in them. A write reachable from the daemon, another way to bollard's
+  client, or a second Docker client is a **critical** finding.
 - **No new capability, path or listener.** The daemon and launcher get exactly the privileges, host
   paths, mounts and listeners 1.x had (`daemon_spec` in `src/launcher/spec.rs`,
   `docs/deployment.md`'s runtime requirements). One that appears without `docs/deployment.md` and
