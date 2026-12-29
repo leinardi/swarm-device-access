@@ -38,10 +38,38 @@ container only when it is a daemon whose launcher is confirmed gone or
 stopped, or a daemon left by the `sh` wrapper of earlier releases. A daemon
 whose launcher still runs, a launcher whose state cannot be read, or any other
 container with that name makes the launcher exit with an error, and Swarm
-retries it.
+retries it. The launcher logs `launcher failed` with the reason:
+
+| Message contains | Meaning | What to do |
+| --- | --- | --- |
+| `container is not a swarm-device-access daemon` | Another container uses the name | Rename or remove that container |
+| `daemon owned by running launcher` | A second launcher runs on this node | Keep only one service |
+| `daemon container has no launcher label` | The daemon's owner is unknown | Check the container, then remove it yourself |
 
 Releases before 1.0.0 documented a `docker:29` service that ran an `sh` wrapper
 around `docker run`. It still works, but it is no longer documented: the
 service image never changed, so image watchers and rollbacks did not follow
 daemon releases. To migrate, replace the service with the one above; the first
 launcher removes the daemon container the wrapper left running.
+
+## Updating
+
+```bash
+docker service update --image ghcr.io/leinardi/swarm-device-access:<version> \
+  swarm-device-access_swarm-device-access
+```
+
+Running containers keep their devices while the daemon restarts. A container that
+starts in between gets its devices when the new daemon is up.
+
+## Removing
+
+```bash
+docker stack rm swarm-device-access
+```
+
+Each launcher stops its daemon, and Docker removes the daemon's container.
+Containers that already have a device keep it until they are restarted. To take
+the access back at once, restart those services after the daemon is gone:
+`docker service update --force <service>`. They can then no longer open the
+device.

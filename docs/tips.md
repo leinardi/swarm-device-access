@@ -85,6 +85,12 @@ The `card*` nodes in `/dev/dri` can belong to another group than the render
 nodes (`video` instead of `render` on many distributions), so the allow glob
 above names only the render nodes, which is what VAAPI and Quick Sync use.
 
+**GPU drivers.** The daemon opens the device nodes. It does not add driver
+libraries or tools to the container: the image must bring what the application
+needs. For NVIDIA GPUs, the
+[NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/index.html)
+adds them to the container.
+
 The `device-allow` column narrows what a container gets; in the default
 `opt-in` mode the container also needs `swarm-device-access.enable: "true"`, as
 in the [example above](#stable-names-for-usb-and-serial-devices).
@@ -134,7 +140,8 @@ services:
 
 - `Operation not permitted` (`EPERM`) when opening the node can mean the
   container has no cgroup rule for it: check the opt-in label, the allow and
-  deny globs, and the daemon log for the container.
+  deny globs, and the daemon log for the container. If it worked before, see
+  [below](#a-device-that-worked-stops-working).
 - `No such file or directory` (`ENOENT`) can mean the node is not in the
   container: it is not mounted, or a single-node mount still points at a device
   that was unplugged.
@@ -142,6 +149,19 @@ services:
   process lacks the group that owns it.
 - `Operation not permitted` from a later step, such as creating the TUN
   interface (`ioctl(TUNSETIFF)`), can mean the process lacks a capability.
+
+## A device that worked stops working
+
+On cgroup v2, `systemctl daemon-reload` can remove a container's device rules,
+and package updates can run it. The next open then fails with
+`Operation not permitted`.
+
+- To restore access now, run `docker kill -s HUP swarm-device-access` on that
+  node. It reloads the config and checks every running container again.
+- If the daemon logs `device filter missing`, restart the container.
+- To prevent it, add `--dbus` to the launch flags (see
+  [Deployment](deployment.md)). The daemon then applies the rules again after a
+  reload.
 
 ## FUSE
 

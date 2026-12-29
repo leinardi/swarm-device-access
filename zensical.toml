@@ -5,7 +5,7 @@
 [project]
 site_name = "swarm-device-access"
 site_url = "https://leinardi.github.io/swarm-device-access/"  # needed for instant navigation and the sitemap
-site_description = "Linux daemon that enables GPU, USB, and other /dev device passthrough for Docker Swarm services by injecting cgroup device-allow rules for bind-mounted devices."
+site_description = "Give Docker Swarm services access to the GPUs, USB devices and other hardware on your nodes, with a bind mount and a label."
 repo_url = "https://github.com/leinardi/swarm-device-access"
 edit_uri = "edit/master/docs/"
 copyright = "Copyright &copy; 2026 Roberto Leinardi"

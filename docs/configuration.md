@@ -87,3 +87,21 @@ Restarting into **dry-run** is not: dry-run never looks at cgroups, so grants a
 previous live run left stay in place until a live start or a container
 restart. The daemon logs `dry-run: grants left by a previous live run cannot be
 detected or cleaned in dry-run` at every dry-run start.
+
+## Metrics
+
+The daemon has no network by default. To scrape its metrics, give the launcher
+`--host-network` and the daemon an address:
+
+```yaml
+command:
+  - launch
+  - --host-network
+  - --
+  - --metrics-addr=:9090
+```
+
+`:9090` listens on every interface of the host, and the endpoint has no login.
+Restrict it with a firewall, or bind one address, for example `127.0.0.1:9090`.
+If the port is taken, the daemon does not start. The metrics are listed in
+[Architecture](architecture.md#observability).

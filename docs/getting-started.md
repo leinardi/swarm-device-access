@@ -3,6 +3,12 @@
 Run one daemon instance on every Swarm node that may run services needing host
 device access.
 
+The daemon handles every labelled container on its node, not only Swarm tasks.
+Outside Swarm you seldom need it:
+[`docker run --device`](https://docs.docker.com/reference/cli/docker/container/run/)
+and [`devices:` in Compose](https://docs.docker.com/reference/compose-file/services/)
+work there.
+
 The daemon needs host-level privileges: `privileged`, host cgroup namespace,
 host PID namespace, host user namespace, the host Docker socket, `/sys` mounted
 at `/host/sys`, and `/dev` mounted into the daemon container.
@@ -22,7 +28,7 @@ from the very image it runs itself (see
 services:
   swarm-device-access:
     image: ghcr.io/leinardi/swarm-device-access:2
-    # Swarm rejects privileged/cgroup/pid/userns on services. The launcher runs
+    # Swarm does not support privileged/cgroup/pid/userns on services. The launcher runs
     # unprivileged and creates the daemon container from this same image.
     command:
       - launch
@@ -87,13 +93,11 @@ First, confirm access is denied without the label (opt-in mode, the default):
 ```bash
 docker run --rm -v /dev/ttyS0:/dev/ttyS0 alpine \
   sh -c 'echo x >/dev/ttyS0' 2>&1
-# Expected: sh: write error: Operation not permitted
+# Expected: opening the device fails with "Operation not permitted"
 ```
 
-Now run with the opt-in label. The daemon detects the start event and applies the
-cgroup device rule asynchronously. The `sleep 1` gives it time to do so before
-the write is attempted — in production, long-lived services start up slowly
-enough that this race does not arise:
+Now run with the opt-in label. The daemon reacts to the container's start, so
+access comes a moment after the process begins, and the `sleep 1` waits for it:
 
 ```bash
 docker run --rm \
@@ -103,6 +107,31 @@ docker run --rm \
   alpine sh -c 'sleep 1 && echo x >/dev/ttyS0 && echo "access granted"'
 # Expected: access granted
 ```
+
+An application that opens its device at once can fail the first time: let it
+retry, or start it with a short wait, for example
+`sh -c 'sleep 1 && exec my-app'`.
+
+In a Swarm stack, look at the daemon's log:
+
+```bash
+docker service logs swarm-device-access_swarm-device-access
+```
+
+Each labelled container with a mount under `/dev` gets a `container processed`
+line:
+
+- `devices_granted`: how many devices the container may open.
+- `skipped`: names that were not granted, because the policy leaves them out or
+  because they are not devices. A high number is normal when you mount a whole
+  directory.
+- `errors`: devices that could not be identified. If it is not 0, the container
+  gets no devices until a retry succeeds.
+
+No line at all? The label is missing, it sits under `deploy.labels:`, or nothing
+under `/dev` is bind-mounted. A misspelled label logs
+`unrecognized swarm-device-access label on container`, and a rule that could not
+be applied logs a warning or an error with the reason.
 
 With debug logs enabled, successful processing looks like this:
 
