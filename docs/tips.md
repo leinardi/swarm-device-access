@@ -158,7 +158,8 @@ and package updates can run it. The next open then fails with
 
 - To restore access now, run `docker kill -s HUP swarm-device-access` on that
   node. It reloads the config and checks every running container again.
-- If the daemon logs `device filter missing`, restart the container.
+- If the daemon logs `device filter missing and no cached original`, restart the
+  container.
 - To prevent it, add `--dbus` to the launch flags (see
   [Deployment](deployment.md)). The daemon then applies the rules again after a
   reload.
