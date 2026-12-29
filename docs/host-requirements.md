@@ -1,10 +1,12 @@
 # Host requirements
 
-On every host the daemon needs Linux 5.6 or newer. It resolves every device
-path beneath `/dev` with `openat2(2)` and `RESOLVE_BENEATH` (Linux 5.6), and
-refuses to start with `unsupported kernel` when that is missing. It also pins
-each running container's process with `pidfd_open(2)` (Linux 5.3) before
-changing its cgroup (see below).
+On every host the daemon needs Linux 5.6 or newer. Releases are built for
+`amd64` and `arm64`; there is no 32-bit ARM build, so a Raspberry Pi needs a
+64-bit system. The daemon resolves every device path beneath `/dev` with
+`openat2(2)` and `RESOLVE_BENEATH` (Linux 5.6), and refuses to start with
+`unsupported kernel` when that is missing. It also pins each running container's
+process with `pidfd_open(2)` (Linux 5.3) before changing its cgroup
+(see below).
 
 On cgroup v2 hosts the daemon adds its grants to the device filter the
 container runtime already attached, replacing that program in place rather

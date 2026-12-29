@@ -5,8 +5,14 @@ tree, and can talk to the Docker socket. Treat it as host-root equivalent: if it
 is compromised or misconfigured, every container on that node may be affected.
 
 The default policy mode is `opt-in` for that reason. Only containers with
-`swarm-device-access.enable: "true"` are processed, so unrelated containers that
-happen to bind-mount something under `/dev` are not silently granted access.
+`swarm-device-access.enable: "true"` are granted devices, so unrelated containers
+that happen to bind-mount something under `/dev` are not silently granted access.
+
+The daemon still inspects every running container. On one without the label it
+removes any grant it gave earlier, for example after you change the policy (on
+cgroup v1 within the limits under [Host requirements](host-requirements.md)). If
+`systemctl daemon-reload` removed that container's own device filter (cgroup v2),
+the daemon puts the filter back when it has seen it before.
 
 If every workload on the node is trusted, `--policy-mode=all` can be used to
 process all containers unless they explicitly set
@@ -22,6 +28,10 @@ before a later pass. Treat alias-level deny as a best-effort veto, and write
 the denies you rely on against kernel names, for example `/dev/sd*` and
 `/dev/nvme*`. Allow globs are always checked against the kernel name and the
 node a name resolves to, so an alias alone never grants a device.
+
+A grant always covers read, write and `mknod`. There is no read-only grant, and
+the daemon ignores `:ro` on the mount. Give a container only the devices it may
+also write to.
 
 ## Docker API access
 

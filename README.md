@@ -3,9 +3,8 @@
   <br>swarm-device-access
 </h1>
 
-<p align="center"><strong>Linux daemon that enables GPU, USB, and other /dev device passthrough
-for Docker Swarm services by injecting cgroup device-allow rules for bind-mounted
-devices.</strong></p>
+<p align="center"><strong>Give Docker Swarm services access to the GPUs, USB devices and other
+hardware on your nodes, with a bind mount and a label.</strong></p>
 
 <p align="center">
   <a href="https://github.com/leinardi/swarm-device-access/actions/workflows/ci.yaml"><img alt="CI"
@@ -22,10 +21,11 @@ devices.</strong></p>
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
-Docker Swarm rejects `devices:` and `device_cgroup_rules:` in service compose files. A task can
-still bind-mount `/dev/nvidia0` or `/dev/bus/usb`, but the kernel's cgroup device policy may block
-the container from opening it: the file is visible, and access fails with `EACCES`. This daemon
-watches Docker and adds the cgroup device rule each matching container needs.
+`docker stack deploy` ignores `devices:` and refuses `device_cgroup_rules:` in a service's compose
+file. A task can still bind-mount `/dev/nvidia0` or `/dev/bus/usb`, but the kernel's cgroup device
+policy may block the container from opening it: the file is visible, and access fails with `EPERM`
+(`Operation not permitted`). This daemon watches Docker and adds the cgroup device rule each
+matching container needs.
 
 It is a fork of [`allfro/device-mapping-manager`](https://github.com/allfro/device-mapping-manager).
 Version 2.0 is a Rust rewrite of the 1.x Go daemon; the differences are listed in

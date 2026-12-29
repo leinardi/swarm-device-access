@@ -2,8 +2,8 @@
 
 ## What it does
 
-`swarm-device-access` is a privileged Linux daemon that fills a gap in Docker Swarm: Swarm services
-silently ignore `devices:` and `device_cgroup_rules:` in compose specs, yet the kernel still
+`swarm-device-access` is a privileged Linux daemon that fills a gap in Docker Swarm:
+`docker stack deploy` ignores `devices:` and refuses `device_cgroup_rules:`, yet the kernel still
 enforces cgroup device controls. A container that bind-mounts `/dev/nvidia0` can _see_ the device
 file but cannot open it (`EPERM`).
 
@@ -243,9 +243,10 @@ control).
 
 ## Launcher
 
-Swarm rejects `privileged`, `cgroup: host`, `pid: host` and `userns_mode: host` on services, so the
-Swarm service runs the image as `swarm-device-access launch [launch flags] -- [daemon flags]`,
-unprivileged and with only the Docker socket (`src/launcher`):
+Swarm does not support `privileged`, `cgroup: host`, `pid: host` and `userns_mode: host` on
+services, so the Swarm service runs the image as
+`swarm-device-access launch [launch flags] -- [daemon flags]`, unprivileged and
+with only the Docker socket (`src/launcher`):
 
 1. **Self-identification.** The launcher finds its container ID in `/proc/self/mountinfo`: the root
    of the `/etc/hostname`, `/etc/hosts` and `/etc/resolv.conf` mounts is
@@ -377,7 +378,7 @@ simply not granted.
 Each enabled container with at least one `/dev` mount produces one summary line with counts only:
 
 ```
-level=INFO msg="container processed" id=abc pid=1234 devices_granted=12 skipped=87 errors=0 dry_run=false
+INFO container processed id=abc pid=1234 devices_granted=12 skipped=87 errors=0 dry_run=false
 ```
 
 `devices_granted` is the number of granted devices, `skipped` counts candidates excluded by policy,
@@ -484,7 +485,7 @@ Metrics exposed:
 | `sda_docker_reconnects_total` | counter | — | Docker event stream reconnects |
 | `sda_apply_duration_seconds` | histogram | — | Wall-clock time per container apply |
 | `sda_containers_scanned_total` | counter | — | Containers that passed policy and were processed |
-| `sda_containers_skipped_total` | counter | `reason` | Containers skipped (`policy`, `invalid_labels`, `no_pid`) |
+| `sda_containers_skipped_total` | counter | `reason` | Containers skipped (`policy`, `invalid_labels`, `no_pid`, `privileged_no_filter`, `unsupported_attach_mode`) |
 | `sda_device_files_discovered_total` | counter | — | Device files found across all processed containers |
 | `sda_device_candidates_skipped_total` | counter | `reason` | Names under a `/dev` mount that name no device: `outside_dev`, `dangling`, `not_device` |
 | `sda_rule_failures_total` | counter | — | Per-device rule failures (including walk errors); the per-device failure signal |
@@ -510,33 +511,36 @@ its process, reading its `/proc` entry, querying its cgroup, calling `bpf(2)` or
 `devices.allow`/`devices.deny`. Useful for auditing policy and CI smoke tests.
 
 ```
-level=INFO msg="dry-run: would add device rule" id=abc type=c major=195 minor=0
-level=INFO msg="dry-run: would set device rules" id=abc rules=1
+INFO dry-run: would add device rule id=abc type=c major=195 minor=0
+INFO dry-run: would set device rules id=abc rules=1
 ```
 
 ## Troubleshooting
 
-### Container gets `EACCES` opening a device after daemon is running
+### Container gets `EPERM` opening a device after daemon is running
 
 1. Enable debug logs: `--log-level debug`
 2. Confirm the container's mount source starts with `/dev`:
 
    ```
-   level=DEBUG msg="device mount detected" id=abc source=/dev/nvidia0
+   DEBUG device mount detected id=abc pid=1234 source=/dev/nvidia0 destination=/dev/nvidia0
    ```
 
 3. Confirm a rule was applied:
 
    ```
-   level=DEBUG msg="setting device rule" pid=1234 cgroup=/host/sys/fs/cgroup/... type=c major=195 minor=0
+   DEBUG setting device rule pid=1234 cgroup=/host/sys/fs/cgroup/... type=c major=195 minor=0
    ```
 
 4. If step 2 fires but step 3 does not, look for `container processed` with `errors` above 0,
    `device rule failed` or `device set incomplete` (a device whose identity could not be
    established), and for `cgroup path resolved`; a `/proc` parse failure usually means `pid: host`
    is not set.
-5. If rules were applied but the container still gets `EACCES`, verify the container is on cgroup v2
-   and `BPF_F_ALLOW_MULTI` is supported (kernel ≥ 4.15).
+5. If step 3 fires but the container still gets `EPERM`, look for an error or a warning after it:
+   `container skipped: device filter attach mode not supported` means that the runtime's filter
+   cannot be changed safely (see [Host requirements](host-requirements.md)). `EACCES` instead of
+   `EPERM` usually means the node's file permissions (see
+   [Common devices](tips.md#common-devices)).
 
 ### A device plugged in after the container started stays denied
 
@@ -554,7 +558,7 @@ level=INFO msg="dry-run: would set device rules" id=abc rules=1
    which.
 4. The node must be on the devtmpfs: nodes under other filesystems mounted in `/dev` (devpts,
    `/dev/shm`) are not watched and are granted only on the next start, reload or `SIGHUP`.
-5. The pass still applies the policy: a node a glob denies stays denied (see the `EACCES` steps
+5. The pass still applies the policy: a node a glob denies stays denied (see the `EPERM` steps
    above).
 
 ### Daemon does not re-apply rules after `systemctl daemon-reload`
