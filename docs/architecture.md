@@ -184,7 +184,8 @@ to, the recorded cgroup is opened again and read:
 
 - on cgroup v2, it drifted when an attached program is not one of the daemon's wrappers, or none is
   attached;
-- on cgroup v1, when an exception the daemon added is missing from `devices.list`.
+- on cgroup v1, when `devices.list` no longer allows something the last reconcile granted, whether
+  this daemon or one before it added the exception.
 
 The check reads only: it makes no Docker request and decides no rule. A container that drifted, or
 whose cgroup could not be read, is reconciled through the one reconcile path, alone and without a
