@@ -334,6 +334,17 @@ pub(super) fn set_device_rules(
     }
 }
 
+/// Whether an exception the ledger says this daemon added is no longer effective: systemd resets
+/// `devices.list` to the unit's own rules whenever it applies them again.
+pub(super) fn drifted(cgroup: &CgroupV1, handle: &CgroupHandle) -> Result<bool, Error> {
+    let owned = cgroup.ledger.owned(handle.identity());
+    if owned.is_empty() {
+        return Ok(false);
+    }
+    let entries = read_list(cgroup, handle.dir())?;
+    Ok(owned.iter().any(|bit| !covered(&entries, *bit)))
+}
+
 /// Re-reads `devices.list` and checks that, among the bits the daemon owned before or owns now,
 /// exactly the owned-now bits are effective.
 fn verify(

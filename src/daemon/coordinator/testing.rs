@@ -97,6 +97,8 @@ pub(crate) struct FakeReconciler {
     /// What each sweep reports released.
     pub(crate) released: usize,
     pub(crate) sweeps: AtomicUsize,
+    /// The containers the drift check names, each until a reconcile of it succeeds.
+    pub(crate) drifted: Mutex<Vec<String>>,
     /// Cancelled once this many reconciles have been made: Go's `cancelAfter`, so a test that
     /// expects that many ends as soon as the last one is observed and never earlier.
     pub(crate) cancel_after: Option<(usize, CallContext)>,
@@ -163,6 +165,7 @@ impl Reconciler for Arc<FakeReconciler> {
         if failing {
             return Err(FakeError::Failed);
         }
+        self.drifted.lock().unwrap().retain(|id| id != container_id);
         Ok(())
     }
 
@@ -180,6 +183,10 @@ impl Reconciler for Arc<FakeReconciler> {
     fn sweep(&self) -> impl Future<Output = usize> + Send {
         self.sweeps.fetch_add(1, Ordering::SeqCst);
         std::future::ready(self.released)
+    }
+
+    fn drifted(&self) -> impl Future<Output = Vec<String>> + Send {
+        std::future::ready(self.drifted.lock().unwrap().clone())
     }
 
     async fn close_and_wait(&self) {}

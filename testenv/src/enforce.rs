@@ -355,10 +355,21 @@ pub fn runtime_originals(baseline: &ProgramDump) -> Result<Vec<Vec<u8>>, Error> 
     }
 }
 
-/// What is wrong with `dump` after a grant: every program must be a wrapper, exactly one per
-/// runtime original (`originals`), none nested, no two in one lineage, all with the same
-/// non-empty rules. A wrapper over something else, a second wrapper of an original or an older
-/// rule set is a stale wrapper; an original left bare was not granted.
+/// The runtime originals without identical copies: what the Rust daemon keeps, one wrapper or one
+/// bare program for each (Q20). The Go daemon kept every copy it found.
+#[must_use]
+pub fn distinct_originals(originals: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let mut distinct = originals.to_vec();
+    distinct.sort();
+    distinct.dedup();
+    distinct
+}
+
+/// What is wrong with `dump` after a grant: every program must be a wrapper, exactly one per entry
+/// of `originals` (all of them for a Go daemon, [`distinct_originals`] once a Rust one ran), none
+/// nested, no two in one lineage, all with the same non-empty rules. A wrapper over something else,
+/// a second wrapper of an original or an older rule set is a stale wrapper; an original left bare
+/// was not granted.
 #[must_use]
 pub fn granted_problems(originals: &[Vec<u8>], dump: &ProgramDump) -> Vec<String> {
     let mut problems = accounting_problems(dump);

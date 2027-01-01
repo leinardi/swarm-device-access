@@ -58,8 +58,8 @@ fn wrapper_of(rules: &[DeviceRule], nonce: u64) -> Vec<u8> {
 
 /// Go: `TestConverge_WrapRollbackFailureThenRetry`. The first wrap attaches N1 but neither the
 /// original's detach nor the rollback succeed, leaving O1 and N1 attached. The retry keeps N1
-/// and wraps O1 as its own pair: two identical wrappers (one redundant, not wider), no bare
-/// program left, and nothing changes on later passes.
+/// and only detaches O1, where 1.x wrapped it a second time (Q20), and nothing changes on later
+/// passes.
 #[test]
 fn a_wrap_whose_rollback_failed_converges() {
     let ops = FakeOps::owned(&[("O1", &canonical(&allow_null_original()))]);
@@ -76,17 +76,8 @@ fn a_wrap_whose_rollback_failed_converges() {
 
     ops.state().errs.clear();
     pass(&ops, Replace::Unsupported, None, &test_rules()).unwrap();
-    ops.assert_calls(&["load N2", "attach N2", "detach O1"]);
-    let (nonces, originals, bares) = attached_programs(&ops);
-    assert!(
-        bares.is_empty()
-            && nonces.len() == 2
-            && nonces[0] != nonces[1]
-            && originals[0] == originals[1],
-        "want two identical-original wrappers with distinct nonces and no bare, got nonces \
-         {nonces:?} bares {}",
-        bares.len()
-    );
+    ops.assert_calls(&["detach O1"]);
+    ops.assert_attached(&["N1"]);
 
     for _ in 0..2 {
         pass(&ops, Replace::Unsupported, None, &test_rules()).unwrap();
@@ -128,27 +119,16 @@ fn a_rolled_back_pass_converges_to_one_wrapper_per_original() {
     ops.assert_calls(&[]);
 }
 
-/// Go: `TestConverge_IdenticalBaresBecomeTwoWrappersEachByItsOwnPair`.
+/// Go: `TestConverge_IdenticalBaresBecomeTwoWrappersEachByItsOwnPair`, which kept both; they
+/// become one wrapper now (Q20).
 #[test]
-fn identical_bares_become_two_wrappers_each_by_its_own_pair() {
+fn identical_bares_become_one_wrapper() {
     let original = canonical(&allow_null_original());
     let ops = FakeOps::owned(&[("O1", &original), ("O2", &original)]);
     pass(&ops, Replace::Unsupported, None, &test_rules()).unwrap();
-    // Each bare program is detached only right after its own wrapper is in.
-    ops.assert_calls(&[
-        "load N1",
-        "load N2",
-        "attach N1",
-        "detach O1",
-        "attach N2",
-        "detach O2",
-    ]);
-    let (nonces, _, bares) = attached_programs(&ops);
-    assert!(
-        bares.is_empty() && nonces.len() == 2 && nonces[0] != nonces[1],
-        "want two wrappers with distinct nonces, got {nonces:?} (bares {})",
-        bares.len()
-    );
+    // Both bare programs are detached only once the wrapper is in.
+    ops.assert_calls(&["load N1", "attach N1", "detach O1", "detach O2"]);
+    ops.assert_attached(&["N1"]);
 }
 
 /// Go: `TestConverge_EmptyRestoreDetachFailureThenRetry`.
@@ -209,22 +189,18 @@ fn a_restore_whose_rollback_failed_converges() {
     ops.assert_calls(&[]);
 }
 
-/// Go: `TestConverge_EmptyRestoreKeepsIdenticalRuntimeProgramCount`. One bare program satisfies
-/// one lineage: two identical originals, each wrapped, are restored as two bare programs.
+/// Go: `TestConverge_EmptyRestoreKeepsIdenticalRuntimeProgramCount`, which restored one bare
+/// program per wrapper. Two identical originals, each wrapped, are restored as one now (Q20).
 #[test]
-fn a_restore_keeps_the_count_of_identical_runtime_programs() {
+fn a_restore_leaves_one_of_identical_runtime_programs() {
     let ops = FakeOps::owned(&[
         ("W1", &wrapper_of(&test_rules(), 11)),
         ("W2", &wrapper_of(&test_rules(), 12)),
     ]);
     pass(&ops, Replace::Supported, None, &[]).unwrap();
-    let (nonces, _, bares) = attached_programs(&ops);
-    assert!(
-        nonces.is_empty() && bares.len() == 2,
-        "want two bare originals, got {} wrappers {} bares",
-        nonces.len(),
-        bares.len()
-    );
+    ops.assert_calls(&["load N1", "replace W1->N1", "detach W2"]);
+    ops.assert_attached(&["N1"]);
+    assert_eq!(ops.raw("N1"), canonical(&allow_null_original()));
 }
 
 /// Go: `TestConverge_StaleSameNonceWrappersLeaveOne`, both subtests.
@@ -251,16 +227,115 @@ fn stale_wrappers_of_one_lineage_leave_one() {
     ops.assert_attached(&["W2"]);
 }
 
-/// Go: `TestConverge_IdenticalWrappersWithDifferentNoncesBothRemain`.
+/// Go: `TestConverge_IdenticalWrappersWithDifferentNoncesBothRemain`. One remains now (Q20), so
+/// what an earlier version piled up is cleaned up by the first pass.
 #[test]
-fn identical_wrappers_with_different_nonces_both_remain() {
+fn identical_wrappers_with_different_nonces_leave_one() {
     let ops = FakeOps::owned(&[
         ("W1", &wrapper_of(&test_rules(), 11)),
         ("W2", &wrapper_of(&test_rules(), 12)),
     ]);
     pass(&ops, Replace::Unsupported, None, &test_rules()).unwrap();
-    ops.assert_calls(&[]);
-    ops.assert_attached(&["W1", "W2"]);
+    ops.assert_calls(&["detach W2"]);
+    ops.assert_attached(&["W1"]);
+}
+
+/// When the kept wrapper still has to change, no copy is detached before the new one is in: the
+/// copies may be all that holds a grant back.
+#[test]
+fn copies_go_only_after_the_kept_wrapper_is_in_place() {
+    let older = [rule("c", 10, 201, "r")];
+    let ops = FakeOps::owned(&[
+        ("W1", &wrapper_of(&older, 11)),
+        ("W2", &wrapper_of(&test_rules(), 12)),
+    ]);
+    pass(&ops, Replace::Supported, None, &test_rules()).unwrap();
+    ops.assert_calls(&["load N1", "replace W1->N1", "detach W2"]);
+    ops.assert_attached(&["N1"]);
+}
+
+/// systemd attaches the unit's own filter beside the wrapper again and again. Each time the cgroup
+/// has drifted, and the pass ends with the same single wrapper: one more per cycle would reach the
+/// kernel's limit of 64 programs and lose the grant for good.
+#[test]
+fn a_filter_attached_again_never_piles_up() {
+    let original = canonical(&allow_null_original());
+    let cache = Arc::new(FilterCache::new());
+    let ops = FakeOps::owned(&[("O1", &original)]);
+    pass(&ops, Replace::Supported, Some(&cache), &test_rules()).unwrap();
+    let (controller, _) = controller(&ops, probe_in(Replace::Supported), Arc::clone(&cache));
+    let drifted = || {
+        controller
+            .has_drifted(rustix::fs::CWD, &test_identity())
+            .unwrap()
+    };
+    assert!(!drifted(), "nothing changed since the grant");
+
+    for cycle in 0..70 {
+        let again = format!("S{cycle}");
+        {
+            let mut state = ops.state();
+            state.insts.insert(again.clone(), allow_null_original());
+            state.attached.push(again.clone());
+        }
+        assert!(drifted(), "cycle {cycle}: the filter beside the wrapper");
+        pass(&ops, Replace::Supported, Some(&cache), &test_rules()).unwrap();
+        ops.assert_calls(&[&format!("detach {again}")]);
+        ops.assert_attached(&["N1"]);
+        assert!(!drifted(), "cycle {cycle}: after the pass");
+    }
+    ops.assert_all_closed();
+}
+
+/// What counts as drift in a cgroup with grants: no program left, and one that cannot be read. A
+/// cgroup without grants never drifted, whatever is attached.
+#[test]
+fn drift_needs_a_grant_and_a_foreign_state() {
+    let cache = Arc::new(FilterCache::new());
+    let ops = FakeOps::owned(&[("O1", &canonical(&allow_null_original()))]);
+    let (controller, _) = controller(&ops, probe_in(Replace::Supported), Arc::clone(&cache));
+    let drifted = || {
+        controller
+            .has_drifted(rustix::fs::CWD, &test_identity())
+            .unwrap()
+    };
+    assert!(!drifted(), "a cgroup this daemon never touched");
+
+    pass(&ops, Replace::Supported, Some(&cache), &test_rules()).unwrap();
+    ops.state().inaccessible = 1;
+    assert!(drifted(), "a program that cannot be read");
+    ops.state().inaccessible = 0;
+    assert!(!drifted());
+    let wrapped = std::mem::take(&mut ops.state().attached);
+    assert!(drifted(), "every program detached");
+    ops.state().attached = wrapped;
+
+    pass(&ops, Replace::Supported, Some(&cache), &[]).unwrap();
+    assert!(!drifted(), "the grant was revoked");
+}
+
+/// A filter attached in another mode took the place of every program: the container is skipped for
+/// good, so the check must not name it again and again.
+#[test]
+fn an_unsupported_attach_mode_ends_the_drift() {
+    let cache = Arc::new(FilterCache::new());
+    let ops = FakeOps::owned(&[("O1", &canonical(&allow_null_original()))]);
+    let (controller, _) = controller(&ops, probe_in(Replace::Supported), Arc::clone(&cache));
+    let drifted = || {
+        controller
+            .has_drifted(rustix::fs::CWD, &test_identity())
+            .unwrap()
+    };
+    pass(&ops, Replace::Supported, Some(&cache), &test_rules()).unwrap();
+    {
+        let mut state = ops.state();
+        state.attached = vec!["S1".to_owned()];
+        state.flags = 0;
+    }
+    assert!(drifted(), "before the pass that finds the mode");
+    let error = pass(&ops, Replace::Supported, Some(&cache), &test_rules()).unwrap_err();
+    assert!(matches!(error, Error::UnsupportedAttachMode(0)), "{error}");
+    assert!(!drifted(), "after it");
 }
 
 /// Go: `TestConverge_WrapperOverWrapperIsNormalised`.
@@ -354,6 +429,7 @@ fn the_cache_is_keyed_by_identity() {
                 meta: ProgMeta::default(),
             }],
             rebuilding: false,
+            granted: false,
         },
     );
     let mut restarted = test_identity();

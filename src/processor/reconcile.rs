@@ -31,7 +31,7 @@
 //! The lifecycle history is the processor's own, shared with whoever needs it
 //! ([`Processor::lifecycles`]), where Go's coordinator installed its own with `SetLifecycles`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -840,6 +840,57 @@ impl<I: Inspector> Processor<I> {
                 .map(|record| self.revoke_at(record, false).err()),
         )
         .map_or(Ok(()), Err)
+    }
+
+    /// The running containers this daemon granted devices to whose cgroup something else changed
+    /// since ([`Interface::drifted`]). It asks Docker nothing and mutates nothing; the caller
+    /// reconciles what it returns. Dry-run has no grants to keep.
+    pub async fn drifted(self: &Arc<Self>) -> Vec<String> {
+        let this = Arc::clone(self);
+        finish(
+            self.transactions
+                .spawn_blocking(logging::inherit(move || this.drifted_locked())),
+        )
+        .await
+        .unwrap_or_default()
+    }
+
+    fn drifted_locked(&self) -> Vec<String> {
+        // Under the lock, so a transaction that is halfway through a swap is never looked at.
+        let _locked = self.locked();
+        if self.store.load().dry_run {
+            return Vec::new();
+        }
+        let drifted: BTreeSet<String> = self
+            .lifecycles
+            .all()
+            .into_iter()
+            .filter(|record| record.state == LifecycleState::Verified && self.has_drifted(record))
+            .map(|record| record.container_id)
+            .collect();
+        drifted.into_iter().collect()
+    }
+
+    /// Whether the cgroup the record names drifted. One that is gone did not: the sweep releases
+    /// it. One that cannot be read counts as drifted, so the reconcile reports why and retries.
+    fn has_drifted(&self, record: &LifecycleRecord) -> bool {
+        let Some(cgroup) = record.cgroup.as_ref() else {
+            return false;
+        };
+        let handle = match self.open_recorded(record, &cgroup.identity) {
+            Ok(Recorded::Open(handle)) => handle,
+            Ok(Recorded::Gone(_)) => return false,
+            Err(open_error) => {
+                debug!(id = %record.container_id.as_str(), error = %open_error, "could not check container device rules");
+                return true;
+            }
+        };
+        self.cgroup_api(cgroup.version)
+            .drifted(&handle)
+            .unwrap_or_else(|check_error| {
+                debug!(id = %record.container_id.as_str(), error = %check_error, "could not check container device rules");
+                true
+            })
     }
 
     fn sweep_locked(&self) -> usize {

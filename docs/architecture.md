@@ -58,13 +58,13 @@ flowchart TD
 ### Reconciliation
 
 `Processor::reconcile` is the one idempotent path every trigger runs: a start or unpause event, the
-startup pass, a systemd reload and a config reload. It computes the complete desired set for the
-container under the current config and sets exactly that set, including none at all: a container
-that policy disables or does not opt in, one with invalid labels, and one whose device set cannot be
-established all get the empty set, so an earlier grant is revoked rather than kept. A container that
-is not running, or that Docker cannot report on, has its grants revoked in the cgroup its lifecycle
-was last verified in (`Processor::terminate` for `die` and `destroy`, a periodic `Processor::sweep`
-for records whose cgroup is gone).
+startup pass, a systemd reload, a config reload and the drift check. It computes the complete
+desired set for the container under the current config and sets exactly that set, including none at
+all: a container that policy disables or does not opt in, one with invalid labels, and one whose
+device set cannot be established all get the empty set, so an earlier grant is revoked rather than
+kept. A container that is not running, or that Docker cannot report on, has its grants revoked in
+the cgroup its lifecycle was last verified in (`Processor::terminate` for `die` and `destroy`, a
+periodic `Processor::sweep` for records whose cgroup is gone).
 
 Before changing a cgroup the processor pins the container's process with a pidfd, resolves the
 cgroup from `/proc/<pid>/cgroup`, opens it as a directory handle, and re-checks that the process is
@@ -86,8 +86,9 @@ while a pass runs makes that pass stop after its current container and start aga
 request. Containers whose reconcile failed are retried with backoff
 (`sda_reconcile_pending_containers`); `sda_reload_incomplete` is 1 until a pass for the latest
 request has visited every running container, and `config reload complete` is logged when it has.
-The retries, the prune of the dedup map and the lifecycle sweep that come due also run between two
-passes, so requests that keep arriving while each pass runs cannot starve them.
+The retries, the prune of the dedup map, the lifecycle sweep and the drift check
+([below](#device-rules-changed-by-something-else)) that come due also run between two passes, so
+requests that keep arriving while each pass runs cannot starve them.
 
 The device hot-plug watcher requests passes with `request_hotplug`, which adds no new config
 request: such a pass runs under the latest one, and announces no reload. Each hot-plug request has
@@ -127,8 +128,9 @@ prune timer is armed only while the map has entries, so an idle daemon does not 
 time and daemon time come from the same host clock.
 
 Passes, retries and events share the same per-container code path (`process_one`), so all of them
-record the same metrics and log a `Warn` on failure (`could not process running container` in a
-pass, `could not reconcile pending container` on retry, `could not process container` for events).
+record the same metrics and log a `Warn` on failure (`could not process running container` in a pass
+or after the drift check, `could not reconcile pending container` on retry, `could not process
+container` for events).
 
 ### Event loop reconnect
 
@@ -167,6 +169,28 @@ to 5 min, which starts over once a subscription has held for 5 min; the first fa
 `Warn`, later ones at `Debug`. Every successful subscription requests a pass, because a reload that
 completed while the watcher was not subscribed, including one during the startup pass, sent a signal
 nobody received.
+
+### Device rules changed by something else
+
+A reload's completion is not the end of it. `daemon-reload` leaves systemd's state for a container's
+scope marked as stale, and systemd applies it again when any unit of the same slice starts, another
+container included, which can be long after the reload. On cgroup v2 it then attaches the scope's own
+device filter beside the daemon's wrapper, and since every attached program has to allow a request,
+the grants are gone. No signal says so.
+
+Every 5 s (`DRIFT_INTERVAL`) the coordinator therefore asks the processor which containers drifted
+(`Processor::drifted`, `Interface::drifted`). For each running container the daemon granted devices
+to, the recorded cgroup is opened again and read:
+
+- on cgroup v2, it drifted when an attached program is not one of the daemon's wrappers, or none is
+  attached;
+- on cgroup v1, when an exception the daemon added is missing from `devices.list`.
+
+The check reads only: it makes no Docker request and decides no rule. A container that drifted, or
+whose cgroup could not be read, is reconciled through the one reconcile path, alone and without a
+pass, and `device rules changed outside the daemon; re-applying` is logged. A container that is
+already pending or being handled is skipped, so one whose reconcile keeps failing stays on its
+backoff. Dry-run checks nothing. The check needs no D-Bus socket.
 
 ### Device hot-plug
 
@@ -317,10 +341,12 @@ HEADER, init, rule blocks, TRAILER, original
 A request no rule block allows falls through to the original program, so the runtime's own
 restrictions still apply. The header and trailer are dead stores to `R0` that identify the wrapper
 (`sda_devfilter` in `bpftool`); on the next change the daemon strips its wrapper back to the
-original and wraps it again, so grants replace each other instead of piling up. The new program is
-attached with `BPF_F_ALLOW_MULTI` (or `BPF_F_REPLACE` where supported) before the old one is
-detached. [Host requirements](host-requirements.md) describes what the runtime filter must look
-like for this to work.
+original and wraps it again, so grants replace each other instead of piling up. One wrapper is kept
+for each distinct original: a program without maps or calls decides by the request alone, so an
+identical copy, such as the filter systemd attaches again, adds nothing and is detached. The new
+program is attached with `BPF_F_ALLOW_MULTI` (or `BPF_F_REPLACE` where supported) before the old
+one is detached. [Host requirements](host-requirements.md) describes what the runtime filter must
+look like for this to work.
 
 ## Device mount collection
 
@@ -568,7 +594,9 @@ Ensure the host DBus socket is bind-mounted as
 cannot subscribe: the first failure is logged at `Warn`
 (`systemd reload handling unavailable; retrying in the background`) and it keeps retrying at
 `Debug`. The container-side path must be `/var/run/dbus/system_bus_socket` — `dhi.io/static` has no
-`/var/run → /run` symlink.
+`/var/run → /run` symlink. Even without the socket, a container that lost its grants gets them back
+within about 5 s ([Device rules changed by something
+else](#device-rules-changed-by-something-else)).
 
 ### Daemon cannot connect to Docker
 
