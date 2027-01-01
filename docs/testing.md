@@ -11,7 +11,9 @@ The integration suite has three parts:
   cgroup or attaching BPF programs, and are safe on any host with Docker.
 - **The enforcement tests** run the daemon image for real. They check that an opted-in container
   can open a bind-mounted device only after the daemon attached its BPF program, that an
-  unlabelled container still cannot, and that the rule comes back after `systemctl daemon-reload`.
+  unlabelled container still cannot, and that the rule comes back after `systemctl daemon-reload`
+  and each time systemd attaches the container's own filter again (made to happen with
+  `systemctl set-property` on the container's scope), without the wrappers piling up.
   `TestEnforce_HotplugFollowsDeviceNodes` creates and removes a device node under a `/dev`
   directory an opted-in container binds, through a privileged helper container, and checks that
   the daemon's `/dev` watch grants and then revokes it with no container restart, and that
@@ -60,16 +62,17 @@ Prerequisites for the enforcement tests:
 
 - cgroup v2;
 - systemd as init, with its DBus socket at `/run/dbus/system_bus_socket`;
-- passwordless `sudo` for `sudo -n systemctl daemon-reload` (reload subtest) and for the gate's
-  `sudo -n <binary> --dump-device-programs <pid>`;
+- passwordless `sudo` for `sudo -n systemctl daemon-reload` and `sudo -n systemctl set-property`
+  (reload subtest) and for the gate's `sudo -n <binary> --dump-device-programs <pid>`;
 - the device node `/dev/loop-control`, or `/dev/loop0` as a fallback;
 - a writable host `/dev` (devtmpfs) for the hot-plug test's `/dev/sda-it-<pid>` directory, which
   it removes when it ends;
 - a Docker login to `dhi.io`, whose base images the daemon image is built from.
 
-**Safety.** The enforcement tests attach BPF programs to their own test containers, run
-`systemctl daemon-reload` on the host and create device nodes under the host's `/dev`. Only run
-them on a throwaway or trusted host, such as a CI runner or a disposable VM.
+**Safety.** The enforcement tests attach BPF programs to their own test containers, run `systemctl
+daemon-reload` on the host and `systemctl set-property --runtime` on their container's scope, and
+create device nodes under the host's `/dev`. Only run them on a throwaway or trusted host, such as a
+CI runner or a disposable VM.
 
 Every container the suite creates carries the `swarm-device-access-it.envid` label. Each run
 prints a one-line cleanup command for its own containers; after a killed run,
@@ -101,7 +104,8 @@ remaining steps, and for these on hosts the tests do not cover.
   wrapper. After each step it probes the device from inside the container and reads the BPF
   programs attached to the container's cgroup: after a grant exactly one owned wrapper per runtime
   original and no stale wrapper, after a revocation no owned wrapper and each runtime original
-  attached bare exactly once. The programs are read as root by the suite's own binary
+  attached bare exactly once (identical originals count once from the first Rust step on, Q20).
+  The programs are read as root by the suite's own binary
   (`sudo -n <binary> --dump-device-programs <pid>`) and classified with the daemon's own code. The
   Go daemon is `SDA_GO_TEST_IMAGE`, the last published 1.x image pinned by digest in
   `.mk/integration-test.mk`, which `make test-integration` pulls (`make go-test-image`); it must

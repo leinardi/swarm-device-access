@@ -34,7 +34,9 @@
 //! so work requested for a container that is already being handled coalesces into one follow-up
 //! instead of running twice; a start event not newer than the running apply is already covered by
 //! it. The coordinator sweeps the processor's lifecycle history periodically, and owns the
-//! processed map that skips start events an enumeration already covered.
+//! processed map that skips start events an enumeration already covered. Every few seconds it also
+//! asks the processor which containers had their device rules changed by something else, and
+//! reconciles those alone.
 //!
 //! The work for a reserved container (a hold) runs on a task of its own, which the caller awaits.
 //! A caller whose future is dropped (a timeout around it, a cancelled event loop) therefore ends
@@ -72,6 +74,12 @@ const PROCESSED_TTL: Duration = Duration::from_mins(1);
 
 /// How often the lifecycle history is re-checked for runs whose cgroup is gone.
 const SWEEP_INTERVAL: Duration = Duration::from_mins(1);
+
+/// How often the containers with grants are checked for device rules something else changed.
+/// systemd applies a unit's own device filter again at any time after a daemon-reload, when any
+/// unit of the same slice starts, and tells nobody, so only looking finds it. This bounds how long
+/// such a container is denied its devices.
+const DRIFT_INTERVAL: Duration = Duration::from_secs(5);
 
 /// How many settled hot-plug passes wait for their containers at once. A newer one covers the
 /// requests of every older one, so the oldest is dropped, unannounced, to make room.
@@ -126,6 +134,9 @@ pub trait Reconciler: Send + Sync + 'static {
     /// Re-checks the lifecycle history; returns how many records it released.
     fn sweep(&self) -> impl Future<Output = usize> + Send;
 
+    /// The running containers whose device rules something else changed since they were granted.
+    fn drifted(&self) -> impl Future<Output = Vec<String>> + Send;
+
     /// Waits for every transaction started so far, those whose caller is gone included.
     fn close_and_wait(&self) -> impl Future<Output = ()> + Send;
 
@@ -155,6 +166,10 @@ impl<I: Inspector> Reconciler for Arc<Processor<I>> {
 
     fn sweep(&self) -> impl Future<Output = usize> + Send {
         Processor::sweep(self)
+    }
+
+    fn drifted(&self) -> impl Future<Output = Vec<String>> + Send {
+        Processor::drifted(self)
     }
 
     fn close_and_wait(&self) -> impl Future<Output = ()> + Send {
@@ -475,6 +490,7 @@ impl<D: ContainerLister, R: Reconciler> Coordinator<D, R> {
         let mut prune: Option<Instant> = None;
         // The first sweep is one interval away, and a missed one is dropped, as Go's ticker's is.
         let mut next_sweep = Instant::now() + SWEEP_INTERVAL;
+        let mut next_drift = Instant::now() + DRIFT_INTERVAL;
 
         loop {
             if context.err().is_some() {
@@ -483,7 +499,7 @@ impl<D: ContainerLister, R: Reconciler> Coordinator<D, R> {
 
             // Between two passes too: requests that keep arriving while each pass runs would
             // otherwise starve the retries, the prune and the sweep.
-            self.run_due_maintenance(context, &mut prune, &mut next_sweep)
+            self.run_due_maintenance(context, &mut prune, &mut next_sweep, &mut next_drift)
                 .await;
             if context.err().is_some() {
                 return;
@@ -518,18 +534,20 @@ impl<D: ContainerLister, R: Reconciler> Coordinator<D, R> {
                 () = sleep_until(retry) => {}
                 () = sleep_until(prune) => {}
                 () = tokio::time::sleep_until(next_sweep) => {}
+                () = tokio::time::sleep_until(next_drift) => {}
             }
         }
     }
 
     /// Runs, without waiting for anything, the maintenance whose deadline has passed: the due
-    /// retries, the prune of the processed map and the lifecycle sweep, in that order. A sweep
-    /// that ran is next due one interval later, so missed sweeps are skipped.
+    /// retries, the prune of the processed map, the lifecycle sweep and the drift check, in that
+    /// order. A sweep or check that ran is next due one interval later, so missed ones are skipped.
     async fn run_due_maintenance(
         self: &Arc<Self>,
         context: &CallContext,
         prune: &mut Option<Instant>,
         next_sweep: &mut Instant,
+        next_drift: &mut Instant,
     ) {
         let now = Instant::now();
         if self.next_due().is_some_and(|due| due <= now) {
@@ -543,6 +561,10 @@ impl<D: ContainerLister, R: Reconciler> Coordinator<D, R> {
         if *next_sweep <= now {
             self.run_sweep().await;
             *next_sweep = now + SWEEP_INTERVAL;
+        }
+        if *next_drift <= now {
+            self.reapply_drifted(context).await;
+            *next_drift = Instant::now() + DRIFT_INTERVAL;
         }
     }
 
@@ -896,6 +918,30 @@ impl<D: ContainerLister, R: Reconciler> Coordinator<D, R> {
         }
         Self::announce_locked(&mut state);
         (false, None)
+    }
+
+    /// Reconciles every container whose device rules something else changed. One that is pending
+    /// or being handled is left alone: its own reconcile restores it, and a container whose
+    /// reconcile keeps failing stays on its backoff.
+    async fn reapply_drifted(self: &Arc<Self>, context: &CallContext) {
+        for container_id in self.reconciler.drifted().await {
+            if context.err().is_some() {
+                return;
+            }
+            if self.is_scheduled(&container_id) {
+                continue;
+            }
+            info!(id = %container_id, "device rules changed outside the daemon; re-applying");
+            let _ = self
+                .reconcile_container(context, &container_id, None, MSG_RUNNING_FAILED)
+                .await;
+        }
+    }
+
+    /// Whether the container is pending or being handled.
+    fn is_scheduled(&self, container_id: &str) -> bool {
+        let state = self.lock();
+        state.pending.contains_key(container_id) || state.in_flight.contains_key(container_id)
     }
 
     /// Re-checks the lifecycle history.

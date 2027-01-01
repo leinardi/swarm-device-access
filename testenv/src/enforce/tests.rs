@@ -247,14 +247,26 @@ fn a_grant_with_one_wrapper_per_original_passes() {
         ),
         Vec::<String>::new()
     );
-    // Two identical runtime filters, wrapped separately: one wrapper each.
-    assert_eq!(
-        granted_problems(
-            &[runc.clone(), runc.clone()],
-            &dump(vec![wrap(&grant(), 1, &runc), wrap(&grant(), 2, &runc)])
-        ),
-        Vec::<String>::new()
-    );
+}
+
+/// Two identical runtime filters: the Go daemon wraps each, the Rust daemon leaves one wrapper, and
+/// one bare program after a revocation.
+#[test]
+fn identical_originals_count_once_after_a_rust_daemon() {
+    let runc = fixture("runc.orig");
+    let both = [runc.clone(), runc.clone()];
+    let distinct = distinct_originals(&both);
+    assert_eq!(distinct, std::slice::from_ref(&runc));
+
+    let one = dump(vec![wrap(&grant(), 1, &runc)]);
+    let two = dump(vec![wrap(&grant(), 1, &runc), wrap(&grant(), 2, &runc)]);
+    assert_eq!(granted_problems(&both, &two), Vec::<String>::new());
+    assert_eq!(granted_problems(&distinct, &one), Vec::<String>::new());
+    assert!(!granted_problems(&distinct, &two).is_empty());
+
+    let bare = dump(vec![runc.clone()]);
+    assert_eq!(revoked_problems(&distinct, &bare), Vec::<String>::new());
+    assert!(!revoked_problems(&distinct, &dump(both.to_vec())).is_empty());
 }
 
 /// The negative controls of the grant check, one problem each.

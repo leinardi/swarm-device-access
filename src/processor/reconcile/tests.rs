@@ -88,11 +88,16 @@ impl Inspector for FakeInspector {
     }
 }
 
+/// An answer of the drift check.
+type DriftCheck = fn() -> Result<bool, cgroup::Error>;
+
 /// Go's `failingCgroup`: records every set and returns the injected error.
 #[derive(Default)]
 struct FakeCgroup {
     calls: Mutex<Vec<(Identity, Vec<DeviceRule>)>>,
     err: Mutex<Option<fn() -> cgroup::Error>>,
+    /// What the drift check answers; `None` is no drift.
+    drift: Mutex<Option<DriftCheck>>,
     /// Runs inside every call, after it is recorded.
     on_set: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
@@ -143,6 +148,10 @@ impl Interface for FakeApi {
             on_set();
         }
         (*self.0.err.lock().unwrap()).map_or(Ok(()), |error| Err(error()))
+    }
+
+    fn drifted(&self, _handle: &CgroupHandle) -> Result<bool, cgroup::Error> {
+        (*self.0.drift.lock().unwrap()).map_or(Ok(false), |drift| drift())
     }
 }
 
@@ -1346,6 +1355,46 @@ async fn terminate_provisional_only() {
     assert_eq!(env.fake.calls(), 0);
     assert_eq!(env.proc.sweep().await, 1);
     assert!(env.proc.lifecycles().records("abc").is_empty());
+}
+
+/// The drift check names a running container whose cgroup drifted, or cannot be checked, without
+/// asking Docker or changing anything; an ended run, a cgroup that is gone and dry-run have no
+/// grant to restore.
+#[tokio::test]
+async fn drifted_names_running_containers_only() {
+    let env = Env::new("all", false);
+    *env.fake.drift.lock().unwrap() = Some(|| Ok(true));
+    assert!(env.proc.drifted().await.is_empty(), "no container yet");
+
+    env.grant_once().await;
+    let inspects = env.inspector.calls.load(Ordering::SeqCst);
+    assert_eq!(env.proc.drifted().await, ["abc"]);
+    *env.fake.drift.lock().unwrap() = Some(|| Ok(false));
+    assert!(env.proc.drifted().await.is_empty(), "nothing changed");
+    *env.fake.drift.lock().unwrap() = Some(|| Err(cgroup::Error::FilterMissing));
+    assert_eq!(env.proc.drifted().await, ["abc"], "a check that fails");
+    assert!(env.log().contains("could not check container device rules"));
+
+    env.publish(runtime("all", true));
+    assert!(env.proc.drifted().await.is_empty(), "dry-run");
+    env.publish(runtime("all", false));
+    assert_eq!(env.proc.drifted().await, ["abc"]);
+
+    recreate(&env.cgroup_dir());
+    assert!(env.proc.drifted().await.is_empty(), "another cgroup");
+    assert_eq!(env.fake.calls(), 1, "only the grant");
+    assert_eq!(env.inspector.calls.load(Ordering::SeqCst), inspects);
+}
+
+/// A run that ended is left to the sweep, even while its cgroup is still there.
+#[tokio::test]
+async fn drifted_skips_an_ended_run() {
+    let env = Env::new("all", false);
+    env.grant_once().await;
+    *env.fake.drift.lock().unwrap() = Some(|| Ok(true));
+    let event_time = started(RECONCILE_STARTED) + SignedDuration::from_mins(1);
+    env.proc.terminate("abc", event_time).await.unwrap();
+    assert!(env.proc.drifted().await.is_empty());
 }
 
 /// Go: `TestSweep_DropsDeadEntries`. The sweep releases runs whose cgroup is gone or recreated

@@ -279,6 +279,7 @@ pub(super) fn set_device_rules(
 ) -> Result<(), Error> {
     let desired = expand_rules(rules)?;
     let id = handle.identity();
+    cgroup.ledger.set_granted(id, desired.clone());
     let entries = read_list(cgroup, handle.dir())?;
     let owned_old = cgroup.ledger.owned(id);
     let baseline = without_owned(&entries, &owned_old);
@@ -332,6 +333,18 @@ pub(super) fn set_device_rules(
         0 => Ok(()),
         _ => Err(Error::Joined(errors)),
     }
+}
+
+/// Whether an access bit the last set granted is no longer effective: systemd resets
+/// `devices.list` to the unit's own rules whenever it applies them again. A bit counts whoever
+/// added it, so a grant an earlier daemon made is watched too.
+pub(super) fn drifted(cgroup: &CgroupV1, handle: &CgroupHandle) -> Result<bool, Error> {
+    let granted = cgroup.ledger.granted(handle.identity());
+    if granted.is_empty() {
+        return Ok(false);
+    }
+    let entries = read_list(cgroup, handle.dir())?;
+    Ok(granted.iter().any(|bit| !covered(&entries, *bit)))
 }
 
 /// Re-reads `devices.list` and checks that, among the bits the daemon owned before or owns now,

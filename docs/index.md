@@ -89,4 +89,4 @@ docker stack deploy -c docker-compose.yaml swarm-device-access
 
 - Each node needs Linux 5.6 or newer, on amd64 or arm64.
 - On systemd hosts, turn on [`--dbus`](deployment.md) in the compose file. `systemctl daemon-reload`,
-  which package updates can run, can remove the device rules, and this puts them back.
+  which package updates can run, can remove the device rules, and this puts them back at once.

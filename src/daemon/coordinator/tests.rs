@@ -35,8 +35,8 @@ use super::testing::{
     hanging_processor, spawn_event, start_event,
 };
 use super::{
-    Coordinator, HOTPLUG_SETTLING_CAP, HotplugReason, Inspected, PROCESSED_TTL, PassOutcome,
-    Reasons, Reconciler, SWEEP_INTERVAL, Settings,
+    Coordinator, DRIFT_INTERVAL, HOTPLUG_SETTLING_CAP, HotplugReason, Inspected, PROCESSED_TTL,
+    PassOutcome, Reasons, Reconciler, SWEEP_INTERVAL, Settings,
 };
 use crate::config::Runtime;
 use crate::daemon::{DOCKER_CALL_TIMEOUT, MIN_BACKOFF};
@@ -986,6 +986,39 @@ async fn run_prunes_after_the_ttl() {
     eventually("the prune", WITHIN, || !harness.processed("c1")).await;
 }
 
+const DRIFT_LINE: &str = "level=INFO device rules changed outside the daemon; re-applying id=c1";
+
+/// A container whose device rules something else changed is reconciled at the next check, alone
+/// and without a list, and then left alone.
+#[tokio::test(start_paused = true)]
+async fn run_reapplies_a_drifted_container() {
+    let reconciler = Arc::new(FakeReconciler::default());
+    let harness = Harness::start(FakeDocker::listing(&["c1", "c2"]), Arc::clone(&reconciler));
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    assert!(harness.seen().is_empty(), "nothing drifted");
+
+    reconciler.drifted.lock().unwrap().push("c1".to_owned());
+    tokio::time::sleep(DRIFT_INTERVAL).await;
+    assert_eq!(harness.seen(), ["c1"]);
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert_eq!(harness.seen(), ["c1"], "reconciled again without a change");
+    assert_eq!(harness.docker.list_calls(), 0);
+    assert_eq!(harness.logs().matches(DRIFT_LINE).count(), 1);
+}
+
+/// A drifted container whose reconcile fails is retried on its backoff, not at every check.
+#[tokio::test(start_paused = true)]
+async fn a_drifted_container_that_fails_stays_on_its_backoff() {
+    let reconciler = Arc::new(FakeReconciler::failing("c1", usize::MAX));
+    reconciler.drifted.lock().unwrap().push("c1".to_owned());
+    let harness = Harness::start(FakeDocker::default(), Arc::clone(&reconciler));
+
+    // The check at 5 s, then retries 1, 2, 4, 8, 16 and 30 s apart.
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(harness.seen().len(), 6);
+    assert_eq!(harness.logs().matches(DRIFT_LINE).count(), 1);
+}
+
 /// The lifecycle history is swept every minute, and a sweep that released records says so.
 #[tokio::test(start_paused = true)]
 async fn run_sweeps_every_minute() {
@@ -1211,6 +1244,10 @@ impl Reconciler for Arc<Transactional> {
 
     fn sweep(&self) -> impl Future<Output = usize> + Send {
         std::future::ready(0)
+    }
+
+    fn drifted(&self) -> impl Future<Output = Vec<String>> + Send {
+        std::future::ready(Vec::new())
     }
 
     async fn close_and_wait(&self) {}

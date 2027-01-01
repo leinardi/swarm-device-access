@@ -34,7 +34,7 @@ use super::asm::Instruction;
 use super::error::Error;
 use super::handle::Identity;
 use super::owned::{ProgMeta, from_canonical};
-use super::testing::{canonical, rule, runtime_original};
+use super::testing::{allow_null_original, canonical, rule, runtime_original};
 use super::v2::CgroupV2;
 use super::v2ops::{Attached, F_ALLOW_MULTI, LoadError, OpsError, ReplaceProbe, V2Ops};
 use super::v2plan::FilterCache;
@@ -145,8 +145,8 @@ pub(super) struct FakeState {
     pub(super) errs: HashMap<String, Errno>,
     pub(super) calls: Vec<String>,
     pub(super) loads: usize,
-    /// Each program's instructions; a name without an entry is a runtime original
-    /// ([`runtime_original`]).
+    /// Each program's instructions; a name without an entry is a runtime original, `O2` another
+    /// one than the rest ([`allow_null_original`], [`runtime_original`]).
     pub(super) insts: HashMap<String, Vec<Instruction>>,
     /// The name each loaded program was given.
     pub(super) names: HashMap<String, String>,
@@ -231,11 +231,13 @@ impl FakeOps {
     }
 
     fn instructions_of(&self, name: &str) -> Vec<Instruction> {
-        self.state()
-            .insts
-            .get(name)
-            .cloned()
-            .unwrap_or_else(runtime_original)
+        self.state().insts.get(name).cloned().unwrap_or_else(|| {
+            if name == "O2" {
+                allow_null_original()
+            } else {
+                runtime_original()
+            }
+        })
     }
 
     fn open(state: &mut FakeState, name: &str) -> FakeProg {

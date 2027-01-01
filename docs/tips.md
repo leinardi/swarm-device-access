@@ -152,17 +152,21 @@ services:
 
 ## A device that worked stops working
 
-On cgroup v2, `systemctl daemon-reload` can remove a container's device rules,
-and package updates can run it. The next open then fails with
-`Operation not permitted`.
+After a `systemctl daemon-reload`, which package updates can run, systemd can
+apply its own device rules to a container again, at once or when another unit
+or container starts later. An open then fails with `Operation not permitted`.
+The daemon checks for this every 5 seconds and restores access, logging
+`device rules changed outside the daemon; re-applying`, so an application that
+does not retry may still need a restart.
 
-- To restore access now, run `docker kill -s HUP swarm-device-access` on that
-  node. It reloads the config and checks every running container again.
+- Versions up to 2.1.0 have no such check. Upgrade, or run
+  `docker kill -s HUP swarm-device-access` on that node to restore access: it
+  reloads the config and checks every running container again.
 - If the daemon logs `device filter missing and no cached original`, restart the
   container.
-- To prevent it, add `--dbus` to the launch flags (see
-  [Deployment](deployment.md)). The daemon then applies the rules again after a
-  reload.
+- To shorten the gap after a reload, add `--dbus` to the launch flags (see
+  [Deployment](deployment.md)). The daemon then applies the rules again as soon
+  as the reload ends.
 
 ## FUSE
 

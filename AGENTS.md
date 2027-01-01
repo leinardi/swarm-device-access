@@ -110,7 +110,10 @@ The `adversarial-review` skill has these in full, with what a reviewer looks for
 - **The cgroup and BPF mutation is one blocking transaction** under the processor lock, awaited to
   completion even when its caller is dropped or timed out.
 - **Cgroup v2 swaps, never stacks**: an apply replaces this daemon's wrapper, which is ours only
-  when it regenerates byte for byte. Its encoding stays identical to 1.x's.
+  when it regenerates byte for byte, and keeps one wrapper per distinct runtime filter. Its
+  encoding stays identical to 1.x's.
+- **The drift check only looks.** Every 5 s it reads back the cgroups the daemon granted devices in;
+  what changed there is reconciled like anything else, never repaired in place.
 - **The daemon only reads from Docker.** `src/docker` reaches bollard through rust-common's
   `docker-client`, sends `GET` only and dials only the configured unix socket. The shipped binary's
   only Docker writes are in `src/launcher/engine.rs`, which nothing outside the launcher may name

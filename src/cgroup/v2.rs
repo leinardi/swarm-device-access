@@ -61,8 +61,8 @@ impl<O: V2Ops> Interface for CgroupV2<O> {
     ///
     /// Each attached program is either one of this daemon's wrappers (see `owned.rs`), stripped
     /// back to the runtime original it wraps, or an unmarked program, which is a runtime original
-    /// itself. Non-empty rules leave one wrapper per lineage around its original; empty rules put
-    /// the bare originals back and leave unmarked programs alone, so a cgroup this daemon never
+    /// itself. Non-empty rules leave one wrapper per distinct original; empty rules put the
+    /// bare originals back and leave unmarked programs alone, so a cgroup this daemon never
     /// touched is never touched. The programs carry all the state this needs, so it works the same
     /// after a daemon restart; the one exception is a cgroup whose filters were all detached
     /// (systemd daemon-reload), which is rebuilt from the [`FilterCache`] when this process saw it
@@ -80,6 +80,10 @@ impl<O: V2Ops> Interface for CgroupV2<O> {
     /// atomically swapped in) before anything it replaces is detached.
     fn set_device_rules(&self, handle: &CgroupHandle, rules: &[DeviceRule]) -> Result<(), Error> {
         self.set_rules(handle.dir(), handle.identity(), rules)
+    }
+
+    fn drifted(&self, handle: &CgroupHandle) -> Result<bool, Error> {
+        self.has_drifted(handle.dir(), handle.identity())
     }
 }
 
@@ -102,6 +106,9 @@ impl<O: V2Ops> CgroupV2<O> {
             return self.rebuild(dir, id, rules);
         }
         if attached.attach_flags & F_ALLOW_MULTI == 0 {
+            // The container is skipped, not retried, and none of this daemon's programs can be
+            // attached in this mode: nothing of ours is left to drift.
+            self.cache.clear_granted(id);
             return Err(Error::UnsupportedAttachMode(attached.attach_flags));
         }
 
@@ -127,33 +134,52 @@ impl<O: V2Ops> CgroupV2<O> {
         if entry.rebuilding {
             plan.add_rebuild(missing_lineages(entry.lineages, &groups, &bares), rules)?;
         }
-        self.commit(dir, id, &attached.progs, &plan, entry.rebuilding)
+        let entry = CacheEntry {
+            lineages: plan.lineages.clone(),
+            rebuilding: entry.rebuilding,
+            granted: !rules.is_empty(),
+        };
+        self.commit(dir, id, &attached.progs, &plan, entry)
     }
 
-    /// Records the plan's lineages and executes it. `rebuilding` stays set in the cache until a
-    /// pass that reattaches every lineage has succeeded.
+    /// Whether a cgroup this daemon granted devices in holds anything but its wrappers. Under
+    /// `BPF_F_ALLOW_MULTI` every attached program has to allow a request, so one program beside a
+    /// wrapper (systemd attaches the unit's own filter again, at any time after a daemon-reload)
+    /// denies what the wrapper grants; no program at all lifts the runtime's restrictions.
+    pub(super) fn has_drifted(&self, dir: BorrowedFd<'_>, id: &Identity) -> Result<bool, Error> {
+        if !self.cache.granted(id) {
+            return Ok(false);
+        }
+        let attached = self.ops.query(dir).map_err(Error::Query)?;
+        if attached.total == 0 || attached.inaccessible > 0 {
+            return Ok(true);
+        }
+        for (index, prog) in attached.progs.iter().enumerate() {
+            if !self.classify(index, prog)?.owned {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Records `entry`, which holds the plan's lineages, and executes the plan. `rebuilding` stays
+    /// set in the cache until a pass that reattaches every lineage has succeeded.
     fn commit(
         &self,
         dir: BorrowedFd<'_>,
         id: &Identity,
         attached: &[O::Prog],
         plan: &PassPlan,
-        rebuilding: bool,
+        entry: CacheEntry,
     ) -> Result<(), Error> {
-        self.cache.set(
-            id,
-            CacheEntry {
-                lineages: plan.lineages.clone(),
-                rebuilding,
-            },
-        );
+        self.cache.set(id, entry.clone());
         self.execute(dir, attached, plan)?;
-        if rebuilding {
+        if entry.rebuilding {
             self.cache.set(
                 id,
                 CacheEntry {
-                    lineages: plan.lineages.clone(),
                     rebuilding: false,
+                    ..entry
                 },
             );
         }
@@ -179,7 +205,12 @@ impl<O: V2Ops> CgroupV2<O> {
         let mut plan = PassPlan::default();
         plan.add_rebuild(entry.lineages, rules)?;
         info!(cgroup = %id.path.as_str(), programs = i64::try_from(programs).unwrap_or(i64::MAX), with_grants = !rules.is_empty(), "device filter missing; reattaching the cached runtime originals");
-        self.commit(dir, id, &[], &plan, true)
+        let entry = CacheEntry {
+            lineages: plan.lineages.clone(),
+            rebuilding: true,
+            granted: !rules.is_empty(),
+        };
+        self.commit(dir, id, &[], &plan, entry)
     }
 
     /// Loads a program from canonical bytes. A verifier rejection is returned as is, before
@@ -191,8 +222,8 @@ impl<O: V2Ops> CgroupV2<O> {
 
     /// Replaces `old` with `new` on `dir`: atomically when the kernel supports `BPF_F_REPLACE`,
     /// otherwise by attaching `new` before detaching `old`. If that detach fails, `new` is
-    /// detached again so the pair is left as it was (both attached would make a later pass stack
-    /// another copy).
+    /// detached again so the pair is left as it was; if that fails too, a later pass detaches the
+    /// copy it does not need.
     pub(super) fn swap(
         &self,
         dir: BorrowedFd<'_>,

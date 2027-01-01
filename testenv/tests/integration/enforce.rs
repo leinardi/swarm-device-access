@@ -19,8 +19,9 @@
 //! privileged container with the runtime options of `.mk/docker-run.mk`, and device access is
 //! probed from inside the test containers.
 //!
-//! They attach BPF programs, and the reload subtest runs `sudo -n systemctl daemon-reload`, so they
-//! run only with `SDA_IT_ENFORCE=1`, which also turns every missing prerequisite into a failure;
+//! They attach BPF programs, and the reload subtest runs `sudo -n systemctl daemon-reload` and
+//! `sudo -n systemctl set-property` on its own container's scope, so they run only with
+//! `SDA_IT_ENFORCE=1`, which also turns every missing prerequisite into a failure;
 //! `SDA_IT_REQUIRE_RELOAD=1` does the same for a host that cannot prove the reload scenario. The
 //! image is the Rust one the identity check accepted, never the Go suite's `SDA_TEST_IMAGE`.
 
@@ -48,8 +49,8 @@ use tokio::time::Instant;
 use crate::daemon::{check_counts, require_processed, require_skipped};
 use crate::daemon_process::{
     DETECT_TIMEOUT, DaemonLog, MSG_HOTPLUG_COMPLETE, MSG_HOTPLUG_REQUESTED, MSG_HOTPLUG_WATCHING,
-    MSG_PROCESSED, MSG_SKIPPED_POLICY, MSG_WATCHER_STARTED, Record, follow_logs, for_container,
-    message_of, number, text, with_msg,
+    MSG_PROCESSED, MSG_REQUEST_DONE, MSG_SKIPPED_POLICY, MSG_WATCHER_STARTED, Record, follow_logs,
+    for_container, message_of, number, text, with_msg,
 };
 use crate::docker::start_test_container;
 use crate::docker::{CLEANUP_TIMEOUT, TEST_IMAGE, ensure_test_image, short_id, start_container};
@@ -65,11 +66,20 @@ const CONTAINER_DBUS_SOCKET: &str = "/var/run/dbus/system_bus_socket";
 const MSG_DRY_RUN_LEFTOVERS: &str =
     "dry-run: grants left by a previous live run cannot be detected or cleaned in dry-run";
 const MSG_EPERM: &str = "Operation not permitted";
+/// The watcher saw a reload complete; the pass it requests comes after.
+const MSG_RELOADED: &str = "systemd reload completed; re-applying device rules";
+const MSG_DRIFTED: &str = "device rules changed outside the daemon; re-applying";
+const MSG_WRAPPING: &str =
+    "wrapping device filter with no prior owned block; pre-upgrade grants, if any, are not managed";
+
+/// How often the drift subtest makes systemd apply the container's own device filter again.
+const DRIFT_CYCLES: usize = 3;
 
 /// Bounds how long daemon-reload may take to remove the device program after systemctl returns.
 const WIPE_TIMEOUT: Duration = Duration::from_secs(5);
-/// Bounds how long a probe may take to follow a device node added or removed under `/dev`: the
-/// debounce (at most 2 s) and one pass.
+/// Bounds how long a probe may take to follow a device node added or removed under `/dev` (the
+/// debounce, at most 2 s, and one pass), or a filter systemd attached again (one drift check, at
+/// most 5 s).
 const HOTPLUG_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the negative control watches the probe stay denied.
 const HOTPLUG_QUIET: Duration = Duration::from_secs(5);
@@ -78,7 +88,7 @@ const HOTPLUG_QUIET: Duration = Duration::from_secs(5);
 const HOTPLUG_PROBE: &str = "/tmp/sda-probe";
 /// Spaces the probes while waiting for the wipe, and the polls of a probe's exit code.
 const PROBE_POLL_INTERVAL: Duration = Duration::from_millis(250);
-/// Bounds one `systemctl daemon-reload`.
+/// Bounds one `systemctl` command.
 const RELOAD_TIMEOUT: Duration = Duration::from_secs(30);
 /// The grace period before Docker kills the daemon.
 const DAEMON_STOP_TIMEOUT_SECS: i32 = 10;
@@ -119,7 +129,7 @@ pub async fn grants_device_access(test: TestHandle) -> TestResult {
     if !enforce_requested() {
         return Err(test.skip(format!(
             "set {ENV_ENFORCE}=1 to run: it attaches BPF programs and runs systemctl \
-             daemon-reload on this host"
+             daemon-reload and set-property on this host"
         )));
     }
     ensure_test_image(&test).await?;
@@ -545,6 +555,7 @@ async fn reload_reapply(
 
     let processed_target = for_container(MSG_PROCESSED, target);
     let before = daemon.log.matching(&processed_target).len();
+    let from = daemon.log.count();
     daemon_reload(test.ctx()).await.map_err(|cause| {
         test.fatal(format!(
             "second daemon-reload failed after the first succeeded: {cause}"
@@ -566,15 +577,106 @@ async fn reload_reapply(
         check_counts(test, record, 1, 0);
     }
 
-    // Exactly one probe, no retry: a failure means the re-apply did not take or systemd wiped the
-    // rule again after it. Both are product bugs.
-    require_allowed(
+    // The drift check reconciles the container too, so only a pass that completed after the
+    // watcher's own line proves that the watcher requested one.
+    wait_reload_pass(test, &daemon.log, from).await?;
+
+    // Polled: systemd may apply its own filter again after the pass, and the drift check then
+    // takes up to one interval to restore the grant (Q20).
+    wait_allowed(
         test,
         target,
         device,
         "labeled container after daemon-reload and re-apply",
     )
-    .await
+    .await?;
+
+    drift_reapply(test, &daemon, target, device).await
+}
+
+/// Waits until the records after position `from` show a pass that completed after the watcher saw
+/// the reload complete.
+async fn wait_reload_pass(test: &TestHandle, log: &DaemonLog, from: usize) -> TestResult {
+    let deadline = Instant::now() + DETECT_TIMEOUT;
+    loop {
+        let records = log.records_from(from);
+        let completed = records
+            .iter()
+            .skip_while(|record| message_of(record) != MSG_RELOADED)
+            .any(|record| message_of(record) == MSG_REQUEST_DONE);
+        if completed {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(test.fatal(
+                "no pass completed after the watcher saw the daemon-reload complete".to_owned(),
+            ));
+        }
+        test.ctx()
+            .run(tokio::time::sleep(PROBE_POLL_INTERVAL))
+            .await
+            .map_err(|ended| test.fatal(format!("waiting for the reload pass: {ended}")))?;
+    }
+}
+
+/// systemd attaches a unit's own device filter beside the daemon's wrapper whenever it applies the
+/// unit's device policy again, which after a daemon-reload happens when any unit of the slice
+/// starts, and sends no signal (Q20). Setting the policy the scope already has makes it do so at
+/// once. The daemon has to notice by itself, and from the second cycle on, when the filter is one
+/// it already wraps, without wrapping it again: one more wrapper per cycle would end at the
+/// kernel's limit of 64 programs.
+async fn drift_reapply(
+    test: &TestHandle,
+    daemon: &DaemonContainer,
+    target: &str,
+    device: &str,
+) -> TestResult {
+    let scope = format!("docker-{target}.scope");
+    let set_policy = ["set-property", "--runtime", &scope, "DevicePolicy=strict"];
+    let drifted = for_container(MSG_DRIFTED, target);
+    let processed = for_container(MSG_PROCESSED, target);
+    let wrapping = |record: &Record| {
+        message_of(record) == MSG_WRAPPING && text(record, "cgroup").contains(target)
+    };
+    let mut wrapped = 0;
+    for cycle in 1..=DRIFT_CYCLES {
+        let noticed = daemon.log.matching(&drifted).len();
+        let reconciled = daemon.log.matching(&processed).len();
+        systemctl(test.ctx(), &set_policy)
+            .await
+            .map_err(|cause| reload_not_proven(test, &cause))?;
+        daemon
+            .log
+            .wait_n(test, "the drift check", &drifted, noticed + 1)
+            .await?;
+        daemon
+            .log
+            .wait_n(
+                test,
+                "container processed after the drift check",
+                &processed,
+                reconciled + 1,
+            )
+            .await?;
+        // Polled: a filter systemd attached late for the reload can satisfy the waits above
+        // before this cycle's own is found.
+        wait_allowed(
+            test,
+            target,
+            device,
+            &format!("labeled container after systemd applied its filter again, cycle {cycle}"),
+        )
+        .await?;
+
+        let now = daemon.log.matching(&wrapping).len();
+        if cycle > 1 && now != wrapped {
+            return Err(test.fatal(format!(
+                "cycle {cycle}: the daemon wrapped a filter it already wraps ({wrapped} to {now})"
+            )));
+        }
+        wrapped = now;
+    }
+    Ok(())
 }
 
 /// Go's `reloadUnsupported`: stops the reload subtest on a host where the reload scenario cannot
@@ -584,30 +686,37 @@ fn reload_not_proven(test: &TestHandle, cause: &str) -> Fatal {
     stop(test, reload_unsupported(required, cause))
 }
 
-/// Go's `daemonReload`: `systemctl daemon-reload` through non-interactive sudo.
+/// Go's `daemonReload`: `systemctl daemon-reload`.
+async fn daemon_reload(ctx: &Context) -> Result<(), String> {
+    systemctl(ctx, &["daemon-reload"]).await
+}
+
+/// Runs `systemctl` with `args` through non-interactive sudo.
 #[expect(
     clippy::disallowed_methods,
-    reason = "the enforcement test reloads systemd through sudo"
+    reason = "the enforcement test changes systemd's state through sudo"
 )]
-async fn daemon_reload(ctx: &Context) -> Result<(), String> {
+async fn systemctl(ctx: &Context, args: &[&str]) -> Result<(), String> {
+    let command = format!("sudo -n systemctl {}", args.join(" "));
     let output = ctx
         .with_timeout(RELOAD_TIMEOUT)
         .run(
             Command::new("sudo")
-                .args(["-n", "systemctl", "daemon-reload"])
+                .args(["-n", "systemctl"])
+                .args(args)
                 .kill_on_drop(true)
                 .output(),
         )
         .await
-        .map_err(|ended| format!("sudo -n systemctl daemon-reload: {ended}"))?
-        .map_err(|error| format!("sudo -n systemctl daemon-reload: {error}"))?;
+        .map_err(|ended| format!("{command}: {ended}"))?
+        .map_err(|error| format!("{command}: {error}"))?;
     if output.status.success() {
         return Ok(());
     }
     let mut combined = output.stdout;
     combined.extend_from_slice(&output.stderr);
     Err(format!(
-        "sudo -n systemctl daemon-reload: {}: {}",
+        "{command}: {}: {}",
         output.status,
         String::from_utf8_lossy(&combined).trim()
     ))

@@ -64,6 +64,18 @@ impl FilterCache {
         self.lock().get(id).cloned().unwrap_or_default()
     }
 
+    /// Whether the last pass over `id` granted devices.
+    pub(super) fn granted(&self, id: &Identity) -> bool {
+        self.lock().get(id).is_some_and(|entry| entry.granted)
+    }
+
+    /// Records that no grant of this daemon is left on `id`.
+    pub(super) fn clear_granted(&self, id: &Identity) {
+        if let Some(entry) = self.lock().get_mut(id) {
+            entry.granted = false;
+        }
+    }
+
     pub(super) fn set(&self, id: &Identity, entry: CacheEntry) {
         self.lock().insert(id.clone(), entry);
     }
@@ -77,11 +89,13 @@ impl FilterCache {
 
 /// What is known about one cgroup. `rebuilding` is set while a rebuild has not completed: until
 /// it has, lineages absent from the cgroup were lost to the wipe (not removed by the runtime) and
-/// are reattached by the next pass instead of being dropped from the entry.
+/// are reattached by the next pass instead of being dropped from the entry. `granted` is set when
+/// the last pass had rules to grant, so the cgroup should hold nothing but wrappers.
 #[derive(Debug, Clone, Default)]
 pub(super) struct CacheEntry {
     pub(super) lineages: Vec<CachedLineage>,
     pub(super) rebuilding: bool,
+    pub(super) granted: bool,
 }
 
 /// One runtime original and the nonce of the wrapper lineage around it (0 when it has never been
@@ -105,8 +119,9 @@ pub(super) struct AttachedProg {
     pub(super) original: Vec<u8>,
 }
 
-/// The wrappers of one lineage: same validated nonce and byte-identical original. Two identical
-/// runtime originals wrapped separately have different nonces and are never merged.
+/// The wrappers of one lineage: same validated nonce and byte-identical original. Identical
+/// originals wrapped separately have different nonces and so are separate groups; the plans keep
+/// one of them.
 #[derive(Debug)]
 pub(super) struct WrapperGroup {
     pub(super) nonce: u64,
@@ -149,6 +164,13 @@ impl PassPlan {
 
     fn detach(&mut self, old: usize) {
         self.steps.push(Step::Detach { old });
+    }
+
+    /// Whether a lineage of `original` is already planned.
+    fn covers(&self, original: &[u8]) -> bool {
+        self.lineages
+            .iter()
+            .any(|lineage| lineage.original == original)
     }
 
     /// Adds, for each cached lineage, an attach of its original: bare for empty rules, wrapped
@@ -273,12 +295,16 @@ pub(super) fn group_wrappers(progs: Vec<AttachedProg>) -> (Vec<WrapperGroup>, Ve
     (groups, bares)
 }
 
-/// Plans a pass for non-empty rules. Each wrapper lineage ends as exactly one wrapper equal to
-/// the desired one (an existing equal member is kept, otherwise the first member is replaced by
-/// it), and the other members of the lineage are detached after it is in place. Each bare
-/// program is wrapped as its own pair under a new nonce, even when an identical original is
-/// already wrapped: without IDs a second runtime program and the leftover of a failed rollback
-/// look the same, and wrapping both only costs one redundant, identical wrapper.
+/// Plans a pass for non-empty rules, which ends with exactly one wrapper per distinct original.
+/// The first wrapper lineage of an original keeps a member equal to the desired wrapper, or has
+/// its first member replaced by it; a bare program whose original no lineage wraps is replaced by
+/// a wrapper under a new nonce. Every other program of an original, wrapped or bare, is detached
+/// once that wrapper is in place.
+///
+/// Dropping the copies changes no verdict: the gate admits only programs without maps or calls,
+/// whose verdict depends on the request alone, and every attached program has to allow. Keeping
+/// them would add one wrapper each time systemd attaches the unit's filter again, until the
+/// kernel's limit of 64 programs per cgroup refuses the next change.
 pub(super) fn plan_grant(
     groups: &[WrapperGroup],
     bares: &[AttachedProg],
@@ -287,6 +313,12 @@ pub(super) fn plan_grant(
 ) -> Result<PassPlan, Error> {
     let mut plan = PassPlan::default();
     for group in groups {
+        if plan.covers(&group.original) {
+            for member in &group.members {
+                plan.detach(member.index);
+            }
+            continue;
+        }
         let desired = emit_owned(rules, group.nonce, &group.original).map_err(Error::Emit)?;
         let existing = group
             .members
@@ -309,6 +341,10 @@ pub(super) fn plan_grant(
     }
     for bare in bares {
         gate(&bare.raw, bare.meta)?;
+        if plan.covers(&bare.raw) {
+            plan.detach(bare.index);
+            continue;
+        }
         let nonce = new_nonce().map_err(Error::Nonce)?;
         let wrapped = emit_owned(rules, nonce, &bare.raw).map_err(Error::Emit)?;
         info!(cgroup = %cgroup_path, "wrapping device filter with no prior owned block; pre-upgrade grants, if any, are \
@@ -323,37 +359,34 @@ pub(super) fn plan_grant(
     Ok(plan)
 }
 
-/// Plans a pass for empty rules: every wrapper lineage ends as its bare original. A lineage whose
-/// original is already attached bare (from before this pass; one bare satisfies one lineage, so
-/// identical runtime programs keep their count) only has its wrappers detached: that is how a
-/// restore whose detach failed converges on the next pass. Any other lineage gets its original
-/// attached in place of its first wrapper, then the rest detached. Bare programs are left alone.
+/// Plans a pass for empty rules: every wrapped original ends bare, once. A lineage whose original
+/// is attached bare already, from before this pass or for an earlier lineage of it, only has its
+/// wrappers detached: that is how a restore whose detach failed converges on the next pass. Any
+/// other lineage gets its original attached in place of its first wrapper, then the rest detached.
+/// Bare programs are left alone.
 pub(super) fn plan_restore(groups: &[WrapperGroup], bares: &[AttachedProg]) -> PassPlan {
     let mut plan = PassPlan::default();
-    let mut available = vec![true; bares.len()];
     for group in groups {
-        let matched = bares
-            .iter()
-            .zip(&available)
-            .position(|(bare, &free)| free && bare.raw == group.original);
+        let restored = plan.covers(&group.original);
+        let bare = restored || bares.iter().any(|bare| bare.raw == group.original);
         let mut members = group.members.as_slice();
-        if let Some(matched) = matched {
-            available[matched] = false;
-        } else if let Some((first, rest)) = members.split_first() {
+        if !bare && let Some((first, rest)) = members.split_first() {
             plan.pair(first.index, group.original.clone(), "");
             members = rest;
         }
         for member in members {
             plan.detach(member.index);
         }
-        plan.lineages.push(CachedLineage {
-            nonce: group.nonce,
-            original: group.original.clone(),
-            meta: group.meta,
-        });
+        if !restored {
+            plan.lineages.push(CachedLineage {
+                nonce: group.nonce,
+                original: group.original.clone(),
+                meta: group.meta,
+            });
+        }
     }
-    for (bare, available) in bares.iter().zip(available) {
-        if available {
+    for bare in bares {
+        if !plan.covers(&bare.raw) {
             plan.lineages.push(CachedLineage {
                 nonce: 0,
                 original: bare.raw.clone(),
@@ -364,36 +397,21 @@ pub(super) fn plan_restore(groups: &[WrapperGroup], bares: &[AttachedProg]) -> P
     plan
 }
 
-/// The cached lineages the cgroup does not show: no wrapper of the same nonce and original, and
-/// no bare copy of the original left over for it (each attached program accounts for one
-/// lineage).
+/// The cached lineages whose original the cgroup does not show, neither wrapped nor bare.
 pub(super) fn missing_lineages(
     cached: Vec<CachedLineage>,
     groups: &[WrapperGroup],
     bares: &[AttachedProg],
 ) -> Vec<CachedLineage> {
-    let mut group_used = vec![false; groups.len()];
-    let mut bare_used = vec![false; bares.len()];
-    let mut missing = Vec::new();
-    for lineage in cached {
-        let group = groups.iter().zip(&group_used).position(|(group, &used)| {
-            !used && group.nonce == lineage.nonce && group.original == lineage.original
-        });
-        if let Some(group) = group {
-            group_used[group] = true;
-            continue;
-        }
-        let bare = bares
-            .iter()
-            .zip(&bare_used)
-            .position(|(bare, &used)| !used && bare.raw == lineage.original);
-        if let Some(bare) = bare {
-            bare_used[bare] = true;
-            continue;
-        }
-        missing.push(lineage);
-    }
-    missing
+    cached
+        .into_iter()
+        .filter(|lineage| {
+            !groups
+                .iter()
+                .any(|group| group.original == lineage.original)
+                && !bares.iter().any(|bare| bare.raw == lineage.original)
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -73,7 +73,13 @@ These are the ways this codebase breaks that generic reviewers miss.
   where the kernel supports it, attach-then-detach otherwise). Ownership is recognised only when the
   whole wrapper regenerates byte for byte; a partial match is a conflict and is never modified. A
   change that can attach without retiring the previous owned program, or that treats a program it
-  cannot regenerate as owned, stacks or clobbers programs on the host — a finding.
+  cannot regenerate as owned, stacks or clobbers programs on the host — a finding. One wrapper is
+  kept per distinct runtime filter (Q20); an identical copy is detached only after the kept one is
+  in place, so a detach that comes first, or an apply that adds a wrapper per repeat, is one too.
+- **The drift check only looks.** `Interface::drifted` and `Processor::drifted` read back the cgroups
+  the daemon granted devices in, without a Docker call or a mutation; the coordinator reconciles
+  what changed, and skips pending and reserved containers. Repairing in place, or a state the check
+  reports again after every successful reconcile, is a finding.
 - **Byte-identical BPF wrapper encoding.** An encoding that differs from cilium asm by one byte
   turns every wrapper a 1.x daemon attached into an owned-block conflict after an upgrade, and
   breaks a rollback to 1.x. A change to the instruction model, the encoder, the header or trailer

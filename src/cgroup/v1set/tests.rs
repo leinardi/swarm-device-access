@@ -612,3 +612,55 @@ fn openat_file_errors_read_as_go() {
         "open devices.list: No such file or directory (os error 2)"
     );
 }
+
+/// systemd applying the unit's own rules again drops the daemon's exception: that is drift, and
+/// the next identical set restores it. What the runtime granted is not the daemon's to miss.
+#[test]
+fn a_dropped_exception_is_drift_until_it_is_set_again() {
+    let model = Model::new("c 1:3 rwm");
+    let ledger = Arc::new(Ledger::default());
+    let (cgroup, handle) = model.setup(&ledger);
+    assert!(!cgroup.drifted(&handle).unwrap(), "nothing granted");
+
+    let rules = [rule("c", 10, 200, "rw")];
+    cgroup.set_device_rules(&handle, &rules).unwrap();
+    assert!(!cgroup.drifted(&handle).unwrap(), "just granted");
+    model.apply(false, "c 1:3 m");
+    assert!(!cgroup.drifted(&handle).unwrap(), "the runtime's own entry");
+
+    model.apply(false, "c 10:200 w");
+    assert!(cgroup.drifted(&handle).unwrap(), "one bit dropped");
+    cgroup.set_device_rules(&handle, &rules).unwrap();
+    assert!(!cgroup.drifted(&handle).unwrap(), "set again");
+
+    cgroup.set_device_rules(&handle, &[]).unwrap();
+    assert!(!cgroup.drifted(&handle).unwrap(), "revoked");
+
+    cgroup.set_device_rules(&handle, &rules).unwrap();
+    model.fail("read");
+    assert!(cgroup.drifted(&handle).is_err(), "an unreadable list");
+    ledger.forget(handle.identity());
+    assert!(!cgroup.drifted(&handle).unwrap(), "forgotten");
+}
+
+/// A restarted daemon finds the earlier one's exception in place and does not own it, but still
+/// notices when systemd drops it, and the next set restores it.
+#[test]
+fn a_grant_of_an_earlier_daemon_drifts_too() {
+    let model = Model::new("c 1:3 rwm");
+    let rules = [rule("c", 10, 200, "rw")];
+    let (earlier, handle) = model.setup(&Arc::new(Ledger::default()));
+    earlier.set_device_rules(&handle, &rules).unwrap();
+
+    let ledger = Arc::new(Ledger::default());
+    let (cgroup, handle) = model.setup(&ledger);
+    cgroup.set_device_rules(&handle, &rules).unwrap();
+    assert!(owned_lines(&ledger, handle.identity()).is_empty());
+    assert!(!cgroup.drifted(&handle).unwrap(), "still in place");
+
+    model.apply(false, "c 10:200 rw");
+    assert!(cgroup.drifted(&handle).unwrap(), "dropped");
+    cgroup.set_device_rules(&handle, &rules).unwrap();
+    assert!(!cgroup.drifted(&handle).unwrap(), "set again");
+    assert_eq!(model.list(), "c 1:3 rwm, c 10:200 rw");
+}

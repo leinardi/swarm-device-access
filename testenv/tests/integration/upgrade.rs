@@ -21,12 +21,12 @@
 //! daemon grants, the Rust daemon under a narrower policy revokes, the Rust daemon grants again,
 //! and the Go daemon under the narrower policy revokes once more.
 //!
-//! After each step the device is probed from inside the container, and the programs attached to
-//! its cgroup are read (`testenv::enforce`, through `sudo -n`) and classified with the daemon's
-//! own code: after a grant exactly one owned wrapper per runtime original and no stale wrapper,
-//! after a revocation no owned wrapper and each runtime original attached bare exactly once, as
-//! the restore plan leaves it. The wrapper goldens alone do not prove this: they never run one
-//! daemon against the other's kernel state.
+//! After each step the device is probed from inside the container, and the programs attached to its
+//! cgroup are read (`testenv::enforce`, through `sudo -n`) and classified with the daemon's own
+//! code: after a grant exactly one owned wrapper per runtime original and no stale wrapper, after a
+//! revocation no owned wrapper and each runtime original attached bare exactly once, as the restore
+//! plan leaves it. Identical originals count once from the first Rust step on (Q20). The wrapper
+//! goldens alone do not prove this: they never run one daemon against the other's kernel state.
 //!
 //! The Go daemon is `SDA_GO_TEST_IMAGE`, the last published 1.x image pinned by digest, which
 //! must answer the identity flag as Go; the Rust daemon is the image under test, which the runner
@@ -37,8 +37,8 @@ use std::time::Duration;
 
 use swarm_device_access::policy::LABEL_ENABLE;
 use testenv::enforce::{
-    Build, DUMP_FLAG, ENV_ENFORCE, ProgramDump, cgroup_problem, granted_problems, revoked_problems,
-    runtime_originals,
+    Build, DUMP_FLAG, ENV_ENFORCE, ProgramDump, cgroup_problem, distinct_originals,
+    granted_problems, revoked_problems, runtime_originals,
 };
 use testenv::host::{OP_TIMEOUT, with_timeout};
 use testenv_core::bollard::query_parameters::InspectContainerOptions;
@@ -148,8 +148,12 @@ pub async fn go_to_rust_and_back(test: TestHandle) -> TestResult {
             grants: false,
         },
     ];
-    for step in &steps {
-        run_step(&test, step, &target, &device, &baseline, &originals).await?;
+    // The first step is the Go daemon's alone; from the second on, a Rust daemon has dropped the
+    // identical copies, if the runtime attached any.
+    let distinct = distinct_originals(&originals);
+    for (index, step) in steps.iter().enumerate() {
+        let originals = if index == 0 { &originals } else { &distinct };
+        run_step(&test, step, &target, &device, &baseline, originals).await?;
     }
     Ok(())
 }

@@ -78,6 +78,15 @@ pub trait Interface: Send + Sync {
     /// [`Error`] when a rule cannot be expressed, a file cannot be read or written, or the
     /// result differs from what was set.
     fn set_device_rules(&self, handle: &CgroupHandle, rules: &[DeviceRule]) -> Result<(), Error>;
+
+    /// Whether something else changed the cgroup behind `handle` since this daemon granted
+    /// devices in it, so that the grants may no longer hold. It only reads, and a cgroup this
+    /// daemon granted nothing in never drifted.
+    ///
+    /// # Errors
+    ///
+    /// [`Error`] when the cgroup's device rules cannot be read.
+    fn drifted(&self, handle: &CgroupHandle) -> Result<bool, Error>;
 }
 
 /// The controller of `version`: cgroup v1 records its grants in `ledger`, cgroup v2 rebuilds wiped

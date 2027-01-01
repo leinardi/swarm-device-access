@@ -52,6 +52,10 @@ impl Interface for CgroupV1 {
     fn set_device_rules(&self, handle: &CgroupHandle, rules: &[DeviceRule]) -> Result<(), Error> {
         v1set::set_device_rules(self, handle, rules)
     }
+
+    fn drifted(&self, handle: &CgroupHandle) -> Result<bool, Error> {
+        v1set::drifted(self, handle)
+    }
 }
 
 /// The mountinfo entry of the cgroup v1 `devices` hierarchy: the mount's root (prefix) and its

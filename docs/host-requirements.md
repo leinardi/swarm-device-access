@@ -52,10 +52,18 @@ check out completely is never modified: the daemon logs an error with reason
 
 Every change attaches the new program before detaching the one it replaces, so
 an interrupted change leaves the container narrower, never wider, and the next
-pass finishes it. The daemon never tracks kernel program IDs. When it cannot
-tell a runtime program from the leftover of a change that failed halfway, it
-wraps both, which leaves one redundant, identical wrapper: the same grants,
-never wider, and stable from then on.
+pass finishes it. The daemon never tracks kernel program IDs. It keeps one
+wrapper for each distinct runtime filter: an identical copy (left by a change
+that failed halfway, attached again by systemd, or piled up by an earlier
+version) decides nothing the first one does not, and is detached.
+
+Every attached filter has to allow a device, so anything that attaches another
+one beside the wrapper takes the grants away. systemd does: after a
+`daemon-reload` it attaches the container's own filter again when any unit of
+the same slice starts, another container included, which can be much later, and
+it sends no signal. Every 5 seconds the daemon therefore reads back the device
+rules of the containers it granted devices to, and applies its rules again to a
+container where something else changed them.
 
 > **Upgrading from versions without these markers:** programs attached by
 > earlier versions look exactly like the runtime's own filter, so the grants
@@ -76,9 +84,10 @@ runtime's and are not revoked when policy narrows, until the container is
 restarted. cgroup v2 hosts do not have this gap.
 
 Every time the daemon looks at a container (start, unpause, startup, systemd
-reload, `SIGHUP`, device hot-plug) it sets the container's grants to the complete set the current
-configuration allows, including none at all. A container that policy disables
-or does not opt in, one with invalid labels, and one where any mounted device
+reload, `SIGHUP`, device hot-plug, device rules changed by something else) it
+sets the container's grants to the complete set the current configuration
+allows, including none at all. A container that policy disables or does not
+opt in, one with invalid labels, and one where any mounted device
 cannot be resolved all get the empty set, so an earlier grant is revoked rather
 than kept. The price is that a transient error (an unreadable device node, for
 example) revokes the container's grants until the retry that grants them again.
