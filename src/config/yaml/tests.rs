@@ -15,7 +15,7 @@
  */
 //! The schema's key table against its fields.
 
-use super::{FileSchema, KEYS, Shape, Target};
+use super::{FileSchema, KEYS, Kind, Reader, Shape, Target};
 
 /// Every key's shape matches the kind of the field `FileSchema::field` decodes it into, and
 /// every key reaches its own field: writing each key's name (or `true`, or a one-item list)
@@ -47,4 +47,27 @@ fn every_key_reaches_its_own_field_with_its_shape() {
         watch_devices: Some(true),
     };
     assert_eq!(schema, want);
+}
+
+/// A block scalar's line is its indicator's, as libyaml reports it, whatever indicators stand
+/// before it in the file: errors name that line.
+#[test]
+fn a_block_scalar_is_on_the_line_of_its_indicator() {
+    let input = "# a | b > c\n\nlog-level: |\n  info\npolicy-mode: >-\n\n  all\n";
+    let tree = Reader::new(input).unwrap().document().unwrap();
+    let scalars: Vec<(&str, usize)> = tree
+        .nodes
+        .iter()
+        .filter(|node| node.kind == Kind::Scalar)
+        .map(|node| (node.value.as_str(), node.line))
+        .collect();
+    assert_eq!(
+        scalars,
+        [
+            ("log-level", 3),
+            ("info\n", 3),
+            ("policy-mode", 5),
+            ("\nall", 5)
+        ]
+    );
 }

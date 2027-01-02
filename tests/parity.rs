@@ -109,9 +109,6 @@ enum Kind {
     Q1,
     /// Q6: a YAML syntax error is refused alike, with the same text up to `yaml: `.
     Q6Syntax,
-    /// Q6: saphyr-parser refuses a tab between `:` and a plain value, which yaml.v3 reads as
-    /// separation; the config is refused (exit 1) where Go went on to its next check.
-    Q6Tab,
     /// `feat(log)!`: `plain` is no longer a log format, so the refusal of an unknown one lists
     /// `[text json]` where Go listed `[text json plain]`; the rest of the answer is Go's.
     NoPlain,
@@ -150,7 +147,7 @@ const CLI_CASES: &[(&[&str], Kind)] = &[
             "--config=tests/testdata/parity/tab-value.conf",
             "--log-format=xml",
         ],
-        Kind::Q6Tab,
+        Kind::NoPlain,
     ),
     (&["launch", "--config-dir=rel"], Kind::Q1),
     (&["launch", "--config-dir=/srv/../etc"], Kind::Q1),
@@ -236,22 +233,6 @@ fn the_command_line_answers_as_go_s() {
                     |text: &str| text.split_once("yaml: ").map(|(head, _)| head.to_owned());
                 assert_eq!(prefix(&rust), prefix(&go), "{args:?}");
                 assert!(prefix(&rust).is_some(), "{rust}");
-                continue;
-            }
-            Kind::Q6Tab => {
-                assert!(
-                    go.contains("exit=Some(1)") && go.contains("invalid config"),
-                    "{go}"
-                );
-                assert!(rust.contains("exit=Some(1)"), "{rust}");
-                assert!(
-                    rust.contains(
-                        "config file error: parse config file \"tests/testdata/parity/\
-                         tab-value.conf\": yaml: line 1: ':' must be followed by a valid YAML \
-                         whitespace"
-                    ),
-                    "{rust}"
-                );
                 continue;
             }
             Kind::Q1 => {}
