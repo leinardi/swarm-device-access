@@ -23,4 +23,4 @@ port and the events `since`. The daemon's log lines are not compared
 since it logs through `tracing`; the `RLIMIT_MEMLOCK` warning, which depends on the host, is checked
 on its own. The `.conf` files are the YAML config fixtures,
 named so that the YAML hooks leave them as they are, of the command-line cases: `tab-value.conf` has
-a tab after its colon (Q6).
+a tab after its colon, which both read as separation.

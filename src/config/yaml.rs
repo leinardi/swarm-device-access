@@ -351,7 +351,6 @@ impl<'input> Reader<'input> {
                     continue;
                 }
                 Event::Scalar(value, style, anchor, tag) => {
-                    let line = self.scalar_line(style, span);
                     let quoted = !matches!(style, ScalarStyle::Plain);
                     let tag = match explicit_tag(tag.as_deref()) {
                         Some(tag) => tag,
@@ -458,20 +457,6 @@ impl<'input> Reader<'input> {
             }
         }
         Ok(())
-    }
-
-    /// The line yaml.v3 gives a scalar: a block scalar's is the line of its `|` or `>`
-    /// indicator, where saphyr's span starts at the content.
-    fn scalar_line(&self, style: ScalarStyle, span: Span) -> usize {
-        let line = span.start.line();
-        if !matches!(style, ScalarStyle::Literal | ScalarStyle::Folded) {
-            return line;
-        }
-        let before = &self.input[..self.offset(span.start.index())];
-        match before.rfind(['|', '>']) {
-            Some(indicator) => line.saturating_sub(before[indicator..].matches('\n').count()),
-            None => line,
-        }
     }
 
     /// Registers a node under its anchor id when it has one; a later anchor of the same name
